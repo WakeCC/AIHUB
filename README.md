@@ -7,7 +7,7 @@
 
 > **Muse 多号管理 + AI 账号社交矩阵工具**（Electron 35 · Windows）
 
-![AIHUB Overview](./docs/images/hero-overview.png)
+![AIHUB Overview](./docs/images/hero-overview.jpg)
 
 AIHUB 将多账号隔离 AI Agent（Muse / ChatGPT / Claude / DeepSeek / Gemini / Grok / 豆包）与 10+ 社交/视频矩阵浮窗整合至同一桌面工作台，提供独立的 Chromium Partition 隔离、指纹伪装、代理池多地区分配、多号共享技能仓库、主控防撞车台账、多 Muse DAG 创作画布、原生独立 OS 弹窗以及本地 SQLite 持久化。
 
