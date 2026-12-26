@@ -1,0 +1,32 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-installer/
+out/
+release/
+
+# Local User Data, Databases, Caches & Secrets (NEVER commit!)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+.env
+.env.*
+musehub-config.json
+muse-hub-path.json
+Partitions/
+backups/
+quota-debug.log
+
+# Local Shortcuts, Temp Files & Personal Recordings
+*.lnk
+demo-video/
+posters/
+infographic/
+preview-apple-themes.html
+启动MuseHub.bat
+.DS_Store
+Thumbs.db
+*.bak

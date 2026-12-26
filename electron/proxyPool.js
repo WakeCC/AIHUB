@@ -1,0 +1,244 @@
+const net = require('net');
+const { net: electronNet } = require('electron');
+
+function inferRegionTz(name = '') {
+  const s = String(name || '').toUpperCase();
+  if (/美国|美西|洛杉矶|硅谷|西雅图|US|USA|LAX|SJC|SEA/.test(s)) return 'America/Los_Angeles';
+  if (/纽约|美东|NYC|IAD|JFK/.test(s)) return 'America/New_York';
+  if (/日本|东京|大阪|JP|JPN|NRT|TYO|KIX/.test(s)) return 'Asia/Tokyo';
+  if (/新加坡|狮城|SG|SGP|SIN/.test(s)) return 'Asia/Singapore';
+  if (/英国|伦敦|UK|GB|LON/.test(s)) return 'Europe/London';
+  if (/香港|台湾|HK|TW|中国|CN/.test(s)) return 'Asia/Shanghai';
+  return '';
+}
+
+function parseProxyUri(line) {
+  const raw = String(line || '').trim();
+  if (!raw || raw.startsWith('#')) return null;
+
+  // VMess JSON base64
+  if (raw.startsWith('vmess://')) {
+    try {
+      const json = JSON.parse(Buffer.from(raw.slice(8), 'base64').toString('utf-8'));
+      const name = json.ps || `${json.add}:${json.port}`;
+      return {
+        id: `n_${Buffer.from(name + json.add + json.port).toString('hex').slice(0, 10)}`,
+        protocol: 'VMESS',
+        name,
+        server: String(json.add || ''),
+        port: Number(json.port) || 443,
+        uri: raw,
+        directProxy: '',
+        regionTz: inferRegionTz(name),
+        enabled: true,
+        latencyMs: null,
+      };
+    } catch { return null; }
+  }
+
+  // Standard URI: vless://, trojan://, ss://, hysteria2://, hy2://, http://, https://, socks5://
+  const m = raw.match(/^(vless|trojan|ss|ssr|hysteria2|hy2|http|https|socks5|socks5h):\/\/(.+)$/i);
+  if (m) {
+    const proto = m[1].toUpperCase();
+    try {
+      const hashIdx = raw.indexOf('#');
+      const name = hashIdx >= 0 ? decodeURIComponent(raw.slice(hashIdx + 1)) : '';
+      const cleanRaw = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+      const u = new URL(cleanRaw.replace(/^(vless|trojan|ss|ssr|hysteria2|hy2):/i, 'http:'));
+      const server = u.hostname || '';
+      const port = Number(u.port) || (proto === 'HTTP' ? 80 : 443);
+      const displayName = name || `${proto} ${server}:${port}`;
+      const isDirect = /^(HTTP|HTTPS|SOCKS5|SOCKS5H)$/i.test(proto);
+      return {
+        id: `n_${Buffer.from(displayName + server + port).toString('hex').slice(0, 10)}`,
+        protocol: proto === 'SOCKS5H' ? 'SOCKS5' : proto,
+        name: displayName,
+        server,
+        port,
+        uri: raw,
+        directProxy: isDirect ? cleanRaw : '',
+        regionTz: inferRegionTz(displayName),
+        enabled: true,
+        latencyMs: null,
+      };
+    } catch { return null; }
+  }
+
+  // Plain host:port or host:port:user:pass
+  const parts = raw.split(':');
+  if (parts.length >= 2 && /^\d+$/.test(parts[1])) {
+    const server = parts[0].trim();
+    const port = Number(parts[1]);
+    const auth = parts.length >= 4 ? `${encodeURIComponent(parts[2])}:${encodeURIComponent(parts[3])}@` : '';
+    const directProxy = `http://${auth}${server}:${port}`;
+    return {
+      id: `n_${Buffer.from(directProxy).toString('hex').slice(0, 10)}`,
+      protocol: 'HTTP',
+      name: `${server}:${port}`,
+      server,
+      port,
+      uri: directProxy,
+      directProxy,
+      regionTz: inferRegionTz(raw),
+      enabled: true,
+      latencyMs: null,
+    };
+  }
+  return null;
+}
+
+function parseClashYamlProxies(text) {
+  const nodes = [];
+  const lines = text.split(/\r?\n/);
+  let inProxies = false;
+  let cur = null;
+  const flush = () => {
+    if (cur && cur.server && cur.port) {
+      const proto = String(cur.type || 'PROXY').toUpperCase();
+      const isDirect = /^(HTTP|HTTPS|SOCKS5)$/i.test(proto);
+      const auth = cur.username ? `${encodeURIComponent(cur.username)}:${encodeURIComponent(cur.password || '')}@` : '';
+      const directProxy = isDirect ? `${proto.toLowerCase()}://${auth}${cur.server}:${cur.port}` : '';
+      const name = cur.name || `${cur.server}:${cur.port}`;
+      nodes.push({
+        id: `n_${Buffer.from(name + cur.server + cur.port).toString('hex').slice(0, 10)}`,
+        protocol: proto,
+        name,
+        server: String(cur.server),
+        port: Number(cur.port),
+        uri: directProxy || `${proto.toLowerCase()}://${cur.server}:${cur.port}#${encodeURIComponent(name)}`,
+        directProxy,
+        regionTz: inferRegionTz(name),
+        enabled: true,
+        latencyMs: null,
+      });
+    }
+    cur = null;
+  };
+
+  for (const rawLine of lines) {
+    if (/^proxies:\s*$/i.test(rawLine.trim())) { inProxies = true; continue; }
+    if (inProxies && /^[a-zA-Z0-9_-]+:\s*/.test(rawLine) && !/^\s/.test(rawLine)) { flush(); inProxies = false; continue; }
+    if (!inProxies) continue;
+
+    // Inline JSON-like YAML item: - { name: xxx, type: vless, server: a.com, port: 443 }
+    const inline = rawLine.match(/^\s*-\s*\{(.+)\}\s*$/);
+    if (inline) {
+      flush();
+      const obj = {};
+      const body = inline[1];
+      const nameM = body.match(/name:\s*['"]?([^,'"}]+)['"]?/i);
+      const typeM = body.match(/type:\s*['"]?([^,'"}]+)['"]?/i);
+      const srvM = body.match(/server:\s*['"]?([^,'"}]+)['"]?/i);
+      const portM = body.match(/port:\s*(\d+)/i);
+      const userM = body.match(/username:\s*['"]?([^,'"}]+)['"]?/i);
+      const passM = body.match(/password:\s*['"]?([^,'"}]+)['"]?/i);
+      if (nameM) obj.name = nameM[1].trim();
+      if (typeM) obj.type = typeM[1].trim();
+      if (srvM) obj.server = srvM[1].trim();
+      if (portM) obj.port = Number(portM[1]);
+      if (userM) obj.username = userM[1].trim();
+      if (passM) obj.password = passM[1].trim();
+      cur = obj;
+      flush();
+      continue;
+    }
+
+    const startItem = rawLine.match(/^\s*-\s+([a-zA-Z0-9_-]+):\s*(.+)$/);
+    if (startItem) {
+      flush();
+      cur = {};
+      cur[startItem[1].trim()] = startItem[2].trim().replace(/^['"]|['"]$/g, '');
+      continue;
+    }
+    const kv = rawLine.match(/^\s+([a-zA-Z0-9_-]+):\s*(.+)$/);
+    if (kv && cur) {
+      cur[kv[1].trim()] = kv[2].trim().replace(/^['"]|['"]$/g, '');
+    }
+  }
+  flush();
+  return nodes;
+}
+
+function parseSubscriptionText(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return [];
+  if (/^proxies:/m.test(text)) {
+    const yamlNodes = parseClashYamlProxies(text);
+    if (yamlNodes.length) return yamlNodes;
+  }
+  let decoded = text;
+  if (!/:\/\//.test(text) && /^[A-Za-z0-9+/=_\-\r\n]+$/.test(text)) {
+    try {
+      const buf = Buffer.from(text.replace(/\s+/g, ''), 'base64').toString('utf-8');
+      if (/:\/\//.test(buf)) decoded = buf;
+    } catch {}
+  }
+  const nodes = [];
+  for (const line of decoded.split(/\r?\n/)) {
+    const n = parseProxyUri(line);
+    if (n) nodes.push(n);
+  }
+  return nodes;
+}
+
+function fetchSubscription(url) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let body = '';
+    let req;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(val);
+    };
+    const timer = setTimeout(() => {
+      try { req?.abort(); } catch {}
+      finish(reject, new Error('拉取订阅超时（12s）'));
+    }, 12000);
+    try {
+      req = electronNet.request({ method: 'GET', url });
+      req.setHeader('User-Agent', 'ClashForWindows/0.20.39');
+      req.on('response', (res) => {
+        if (res.statusCode < 200 || res.statusCode >= 400) {
+          finish(reject, new Error(`订阅 HTTP 状态码 ${res.statusCode}`));
+          return;
+        }
+        res.on('data', (c) => { body += c.toString('utf-8'); });
+        res.on('error', (e) => finish(reject, e));
+        res.on('end', () => finish(resolve, parseSubscriptionText(body)));
+      });
+      req.on('error', (e) => finish(reject, e));
+      req.end();
+    } catch (err) {
+      finish(reject, err);
+    }
+  });
+}
+
+function tcpPing(host, port, timeoutMs = 2800) {
+  return new Promise((resolve) => {
+    if (!host || !port) return resolve(-1);
+    const t0 = Date.now();
+    const sock = net.createConnection({ host, port: Number(port) });
+    let done = false;
+    const finish = (ms) => {
+      if (done) return;
+      done = true;
+      try { sock.destroy(); } catch {}
+      resolve(ms);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.on('connect', () => finish(Date.now() - t0));
+    sock.on('timeout', () => finish(-1));
+    sock.on('error', () => finish(-1));
+  });
+}
+
+module.exports = {
+  inferRegionTz,
+  parseProxyUri,
+  parseSubscriptionText,
+  fetchSubscription,
+  tcpPing,
+};

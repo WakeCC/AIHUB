@@ -1,0 +1,677 @@
+/* ===== Free Drag-to-Stage (Tile Grid OR Floating Resizable Window) & Dock Brand Icons ===== */
+(function initStageDrag() {
+  const $ = (id) => document.getElementById(id);
+  const floatState = new Map(); // accountId -> { x, y, w, h, z, maximized, prev }
+  let topZ = 20;
+  let draggingAcctId = null;
+
+  const toast = (m) => { if (typeof window.showToast === 'function') window.showToast(m); };
+
+  // 1. Upgrade Bottom Dock Icons to Crisp Brand SVGs
+  const DOCK_BRAND_SVGS = {
+    doubao: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#3b82f6"/><circle cx="12" cy="11" r="4.8" fill="#fff"/><circle cx="10.4" cy="10.6" r="0.95" fill="#1e3a8a"/><circle cx="13.6" cy="10.6" r="0.95" fill="#1e3a8a"/><path d="M10.3 13.1c.9.8 2.5.8 3.4 0" stroke="#1e3a8a" stroke-width="1.3" stroke-linecap="round"/></svg>`,
+    x: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#09090b"/><path d="M16.9 6.5h2.1l-4.6 5.3 5.4 7.2h-4.2l-3.3-4.3-3.8 4.3H6.4l4.9-5.6L6.1 6.5h4.3l3 4 3.5-4Zm-.7 11.2h1.2L9.7 7.7H8.4l7.8 10Z" fill="#fafafa"/></svg>`,
+    youtube: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="2" y="4.5" width="20" height="15" rx="4.5" fill="#ff0000"/><path d="M10.2 9.2 15.5 12l-5.3 2.8V9.2Z" fill="#fff"/></svg>`,
+    xhs: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#ff2442"/><text x="12" y="15.3" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="800" font-family="system-ui,sans-serif">红</text></svg>`,
+    douyin: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#111116"/><path d="M14.2 6.5v7.9a3.1 3.1 0 1 1-2.2-3" stroke="#25f4ee" stroke-width="2.1" stroke-linecap="round" transform="translate(-0.7,-0.5)"/><path d="M14.2 6.5v7.9a3.1 3.1 0 1 1-2.2-3" stroke="#fe2c55" stroke-width="2.1" stroke-linecap="round" transform="translate(0.7,0.5)"/><path d="M14.2 6.5v7.9a3.1 3.1 0 1 1-2.2-3M14.2 6.5c.6 1.8 1.9 2.9 3.6 3.1" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg>`,
+    tiktok: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#09090b"/><path d="M14.2 6.5v7.9a3.1 3.1 0 1 1-2.2-3" stroke="#25f4ee" stroke-width="2.1" stroke-linecap="round" transform="translate(-0.7,-0.5)"/><path d="M14.2 6.5v7.9a3.1 3.1 0 1 1-2.2-3" stroke="#fe2c55" stroke-width="2.1" stroke-linecap="round" transform="translate(0.7,0.5)"/><path d="M14.2 6.5v7.9a3.1 3.1 0 1 1-2.2-3M14.2 6.5c.6 1.8 1.9 2.9 3.6 3.1" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg>`,
+    toutiao: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#e53935"/><path d="M6.5 8h11M6.5 12h7.5M6.5 16h11" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="16.5" cy="12" r="1.4" fill="#fff"/></svg>`,
+    bilibili: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#fb7299"/><rect x="5.5" y="7.5" width="13" height="9.5" rx="2.8" fill="none" stroke="#fff" stroke-width="1.8"/><path d="M8.5 5l2.2 2.4M15.5 5l-2.2 2.4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="9.6" cy="12" r="1.15" fill="#fff"/><circle cx="14.4" cy="12" r="1.15" fill="#fff"/></svg>`,
+  };
+  document.querySelectorAll('#floatingDock .dock-btn[data-dock-platform]').forEach((btn) => {
+    btn.draggable = false; // Use pointer-based drag so <button> never swallows drags on Windows Chromium
+    const svg = DOCK_BRAND_SVGS[btn.dataset.dockPlatform];
+    const sp = btn.querySelector('span');
+    if (svg && sp) {
+      sp.className = 'dock-brand-tile';
+      sp.innerHTML = svg;
+    }
+
+    btn.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0) return;
+      const sx = ev.clientX, sy = ev.clientY;
+      let started = false;
+      const pid = btn.dataset.dockPlatform;
+
+      const onMove = (e) => {
+        const dist = Math.hypot(e.clientX - sx, e.clientY - sy);
+        if (!started && dist > 14 && (sy - e.clientY > 8 || dist > 20)) {
+          started = true;
+          draggingPlatformId = pid;
+          draggingAcctId = null;
+          btn.classList.add('is-dock-held');
+          document.body.classList.add('is-stage-dragging');
+          const ov = getOrCreateOverlay();
+          bindOverlayEvents(ov);
+          ov?.classList.remove('hidden');
+          // Create crisp Apple-style floating preview card following cursor
+          let ghost = $('dockDragGhost');
+          if (!ghost) {
+            ghost = document.createElement('div');
+            ghost.id = 'dockDragGhost';
+            document.body.appendChild(ghost);
+          }
+          const lbl = btn.querySelector('small')?.textContent || btn.dataset.dockName || pid;
+          ghost.innerHTML = `<div class="ddg-icon">${svg || ''}</div><div class="ddg-meta"><strong>${lbl}</strong><span id="ddgHint">松手打开浮窗</span></div>`;
+          ghost.style.opacity = '1';
+        }
+        if (started) {
+          const ghost = $('dockDragGhost');
+          const ov = $('stageDropOverlay');
+          let hoveredMode = '';
+          ov?.querySelectorAll('.stage-drop-zone').forEach((z) => {
+            const r = z.getBoundingClientRect();
+            const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+            z.classList.toggle('is-over', inside);
+            if (inside) hoveredMode = z.dataset.dropMode || '';
+          });
+          if (ghost) {
+            const hint = ghost.querySelector('#ddgHint');
+            if (hint) hint.textContent = hoveredMode === 'tile' ? '◫ 松手平铺分屏' : (hoveredMode === 'float' ? '🪟 松手自由浮窗' : '拖动选择区域');
+            ghost.style.transform = `translate3d(${e.clientX - 64}px, ${e.clientY - 30}px, 0) scale(1.06) rotate(-2deg)`;
+          }
+        }
+      };
+
+      const onUp = async (e) => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        btn.classList.remove('is-dock-held');
+        $('dockDragGhost')?.remove();
+        if (!started) return;
+        // Suppress the trailing click event after a drag
+        const blockClick = (ce) => { ce.preventDefault(); ce.stopPropagation(); };
+        btn.addEventListener('click', blockClick, { once: true, capture: true });
+        setTimeout(() => btn.removeEventListener('click', blockClick, { capture: true }), 80);
+
+        const ov = $('stageDropOverlay');
+        let mode = 'float';
+        ov?.querySelectorAll('.stage-drop-zone').forEach((z) => {
+          const r = z.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            mode = z.dataset.dropMode || 'float';
+          }
+        });
+        const dropX = e.clientX, dropY = e.clientY;
+        hideOverlay();
+
+        const st = await window.musehub?.getState?.();
+        let acct = (st?.accounts || []).find((a) => a.platform === pid);
+        if (!acct && btn.dataset.dockUrl && typeof window.musehub?.addAccount === 'function') {
+          acct = await window.musehub.addAccount({
+            platform: pid,
+            name: btn.dataset.dockName || pid,
+            url: btn.dataset.dockUrl,
+          });
+          await window.refreshState?.();
+        }
+        if (!acct) return toast('该平台下暂无账号，请先创建');
+        document.querySelector('.studio-nav-btn[data-wb-view="workspace"]')?.click();
+        if (typeof window.ensureWebview === 'function') window.ensureWebview(acct);
+        if (mode === 'tile') addToTileGrid(acct.id);
+        else makeCellFloating(acct.id, dropX, dropY);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  });
+
+  // 2. Floating Window Helper
+  function getOrCreateOverlay() {
+    let ov = $('stageDropOverlay');
+    if (ov) return ov;
+    const pane = $('primaryPane');
+    if (!pane) return null;
+    ov = document.createElement('div');
+    ov.id = 'stageDropOverlay';
+    ov.className = 'stage-drop-overlay hidden';
+    ov.innerHTML = `
+      <div class="stage-drop-zone" data-drop-mode="tile">
+        <div class="sdz-icon">◫</div>
+        <div class="sdz-title">平铺分屏</div>
+        <div class="sdz-sub">自动与当前窗口并排网格平铺</div>
+      </div>
+      <div class="stage-drop-zone" data-drop-mode="float">
+        <div class="sdz-icon">🪟</div>
+        <div class="sdz-title">自由浮窗（可拖可缩放）</div>
+        <div class="sdz-sub">放到任意区域，自由拖动大小与位置</div>
+      </div>
+    `;
+    pane.appendChild(ov);
+    return ov;
+  }
+
+  const AI_CHAT_PLATFORMS = new Set(['muse', 'chatgpt', 'claude', 'deepseek', 'gemini', 'grok', 'doubao']);
+  function isAiAgentAccount(accountId) {
+    const acct = (window.state?.accounts || []).find((a) => a.id === accountId);
+    return !acct || AI_CHAT_PLATFORMS.has(acct.platform);
+  }
+
+  function computeSmartZoom(accountId, w, maximized, customZoom) {
+    if (typeof customZoom === 'number' && Number.isFinite(customZoom) && customZoom > 0) {
+      return Math.max(0.25, Math.min(1.5, customZoom));
+    }
+    if (maximized) return 1;
+    if (isAiAgentAccount(accountId)) {
+      // AI chat UIs (Muse/ChatGPT/Claude/etc.) are responsive — keep text crisp & readable (75%~100%)
+      return Math.max(0.75, Math.min(1, Math.round((w / 520) * 20) / 20));
+    }
+    // Wide PC social/video sites (今日头条/B站/抖音/YouTube) scale proportionally
+    return Math.max(0.35, Math.min(1, Math.round((w / 1280) * 20) / 20));
+  }
+
+  function applyFloatRect(cell, st) {
+    if (st.maximized) {
+      cell.style.left = '8px';
+      cell.style.top = '8px';
+      cell.style.width = 'calc(100% - 16px)';
+      cell.style.height = 'calc(100% - 16px)';
+    } else {
+      cell.style.left = `${st.x}px`;
+      cell.style.top = `${st.y}px`;
+      cell.style.width = `${st.w}px`;
+      cell.style.height = `${st.h}px`;
+    }
+    cell.style.zIndex = String(st.z);
+    const wv = cell.querySelector('webview');
+    const zoomLbl = cell.querySelector('[data-role="zoom"]');
+    if (wv) {
+      const targetZoom = computeSmartZoom(cell.dataset.accountId, st.w, st.maximized, st.customZoom);
+      if (st._lastZoom !== targetZoom) {
+        st._lastZoom = targetZoom;
+        cell.querySelectorAll('webview').forEach((w) => { try { w.setZoomFactor(targetZoom); } catch {} });
+        if (zoomLbl) zoomLbl.textContent = `${Math.round(targetZoom * 100)}%`;
+      }
+      if (!wv._floatZoomLoadBound) {
+        wv._floatZoomLoadBound = true;
+        wv.addEventListener('did-finish-load', () => {
+          const curSt = floatState.get(cell.dataset.accountId);
+          if (curSt && typeof curSt._lastZoom === 'number') {
+            try { wv.setZoomFactor(curSt._lastZoom); } catch {}
+          }
+        });
+      }
+    }
+  }
+
+  function makeCellFloating(accountId, dropX, dropY) {
+    const cell = document.querySelector(`#webviewHost .wv-cell[data-account-id="${accountId}"]`);
+    const pane = $('primaryPane');
+    if (!cell || !pane) return;
+    const pr = pane.getBoundingClientRect();
+    const w = Math.min(400, Math.max(320, Math.round(pr.width * 0.36)));
+    const h = Math.min(480, Math.max(360, Math.round(pr.height * 0.62)));
+    const safeDropX = typeof dropX === 'number' && Number.isFinite(dropX) ? dropX : (pr.left + pr.width * 0.62);
+    const safeDropY = typeof dropY === 'number' && Number.isFinite(dropY) ? dropY : (pr.top + pr.height * 0.42);
+    const relX = Math.max(12, Math.min(pr.width - w - 12, Math.round((safeDropX - pr.left) - w / 2)));
+    const relY = Math.max(12, Math.min(pr.height - h - 12, Math.round((safeDropY - pr.top) - 40)));
+    const st = { x: relX, y: relY, w, h, z: ++topZ, maximized: false, alpha: 1 };
+    floatState.set(accountId, st);
+
+    cell.classList.remove('wv-hidden', 'wv-visible', 'wv-split-left', 'wv-split-right', 'wv-wall-tile', 'wv-custom-tile');
+    cell.classList.add('wv-float-tile');
+    cell.querySelector('[data-act="tile-restore"]')?.remove();
+    cell.querySelector('[data-act="tile-float"]')?.remove();
+    const hdrEl = cell.querySelector('.wv-cell-hdr');
+    if (hdrEl) hdrEl.draggable = false;
+    cell.style.opacity = String(st.alpha);
+    applyFloatRect(cell, st);
+    $('emptyHint')?.classList.add('hidden');
+
+    // Add 4-corner resize handles (nw, ne, sw, se) with pointer capture + drag shield
+    const CORNERS = [
+      { key: 'se', title: '拖动右下角调整大小' },
+      { key: 'sw', title: '拖动左下角调整大小' },
+      { key: 'ne', title: '拖动右上角调整大小' },
+      { key: 'nw', title: '拖动左上角调整大小' },
+    ];
+    for (const c of CORNERS) {
+      if (cell.querySelector(`.wv-resize-handle.rh-${c.key}`)) continue;
+      const hEl = document.createElement('div');
+      hEl.className = `wv-resize-handle rh-${c.key}`;
+      hEl.dataset.corner = c.key;
+      hEl.title = c.title;
+      cell.appendChild(hEl);
+      hEl.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        const curSt = floatState.get(accountId);
+        if (!curSt) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        curSt.maximized = false;
+        curSt.z = ++topZ;
+        applyFloatRect(cell, curSt);
+        let shield = $('floatDragShield');
+        if (!shield) {
+          shield = document.createElement('div');
+          shield.id = 'floatDragShield';
+          shield.style.cssText = 'position:fixed;inset:0;z-index:99990;background:transparent;';
+          document.body.appendChild(shield);
+        }
+        shield.style.cursor = (c.key === 'nw' || c.key === 'se') ? 'nwse-resize' : 'nesw-resize';
+        try { hEl.setPointerCapture(ev.pointerId); } catch {}
+        document.body.classList.add('is-resizing', 'is-float-dragging');
+        const sx = ev.clientX, sy = ev.clientY;
+        const ox = curSt.x, oy = curSt.y, sw = curSt.w, sh = curSt.h;
+        const minW = 260, minH = 220;
+        let rafId = 0, lastX = sx, lastY = sy, cleaned = false;
+        const apply = () => {
+          rafId = 0;
+          const dx = lastX - sx, dy = lastY - sy;
+          let nx = ox, ny = oy, nw = sw, nh = sh;
+          if (c.key.includes('e')) nw = Math.max(minW, sw + dx);
+          if (c.key.includes('s')) nh = Math.max(minH, sh + dy);
+          if (c.key.includes('w')) {
+            const clampedW = Math.max(minW, sw - dx);
+            nx = Math.max(0, ox + (sw - clampedW));
+            nw = ox + sw - nx;
+          }
+          if (c.key.includes('n')) {
+            const clampedH = Math.max(minH, sh - dy);
+            ny = Math.max(0, oy + (sh - clampedH));
+            nh = oy + sh - ny;
+          }
+          curSt.x = nx; curSt.y = ny; curSt.w = nw; curSt.h = nh;
+          applyFloatRect(cell, curSt);
+        };
+        const onMove = (e) => {
+          lastX = e.clientX; lastY = e.clientY;
+          if (!rafId) rafId = requestAnimationFrame(apply);
+        };
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          try { hEl.releasePointerCapture(ev.pointerId); } catch {}
+          $('floatDragShield')?.remove();
+          document.body.classList.remove('is-resizing', 'is-float-dragging');
+          hEl.removeEventListener('pointermove', onMove);
+          hEl.removeEventListener('pointerup', cleanup);
+          hEl.removeEventListener('pointercancel', cleanup);
+          window.removeEventListener('blur', cleanup);
+        };
+        hEl.addEventListener('pointermove', onMove);
+        hEl.addEventListener('pointerup', cleanup);
+        hEl.addEventListener('pointercancel', cleanup);
+        window.addEventListener('blur', cleanup);
+      });
+    }
+
+    // Add opacity toggle, maximize & close buttons in header
+    const btns = cell.querySelector('.wv-cell-hdr-btns');
+    if (btns && !btns.querySelector('.wv-float-close')) {
+      const opBtn = document.createElement('button');
+      opBtn.type = 'button';
+      opBtn.className = 'mini-act wv-float-alpha';
+      opBtn.title = '切换半透明 / 实底（92% / 78% / 100%）';
+      opBtn.textContent = '◐';
+      opBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        st.alpha = st.alpha === 0.92 ? 0.78 : (st.alpha === 0.78 ? 1 : 0.92);
+        cell.style.opacity = String(st.alpha);
+        toast(`浮窗透明度：${Math.round(st.alpha * 100)}%`);
+      });
+      const maxBtn = document.createElement('button');
+      maxBtn.type = 'button';
+      maxBtn.className = 'mini-act wv-float-max';
+      maxBtn.title = '放大 / 还原浮窗';
+      maxBtn.textContent = '⤢';
+      maxBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        st.maximized = !st.maximized;
+        st.z = ++topZ;
+        applyFloatRect(cell, st);
+      });
+      const clsBtn = document.createElement('button');
+      clsBtn.type = 'button';
+      clsBtn.className = 'mini-act wv-float-close';
+      clsBtn.title = '关闭浮窗（不销毁登录态）';
+      clsBtn.textContent = '✕';
+      clsBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        floatState.delete(accountId);
+        cell.classList.remove('wv-float-tile');
+        cell.style.cssText = '';
+        cell.classList.add('wv-hidden');
+        try { cell.querySelector('webview')?.setZoomFactor(1); } catch {}
+        const zl = cell.querySelector('[data-role="zoom"]');
+        if (zl) zl.textContent = '100%';
+        cell.querySelectorAll('.wv-resize-handle').forEach((el) => el.remove());
+        opBtn.remove();
+        maxBtn.remove();
+        clsBtn.remove();
+      });
+      btns.appendChild(opBtn);
+      btns.appendChild(maxBtn);
+      btns.appendChild(clsBtn);
+    }
+
+    // Drag header to move (60fps GPU translate3d + pointer capture so multi-webview drags NEVER freeze!)
+    const hdr = cell.querySelector('.wv-cell-hdr');
+    if (hdr && !hdr._floatDragBound) {
+      hdr._floatDragBound = true;
+      hdr.style.touchAction = 'none';
+      // Add full-screen transparent drag shield above ALL 10+ webviews so none can steal/freeze events
+      hdr.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('button')) return;
+        const curSt = floatState.get(accountId);
+        if (!curSt || curSt.maximized) return;
+        ev.preventDefault();
+        let shield = $('floatDragShield');
+        if (!shield) {
+          shield = document.createElement('div');
+          shield.id = 'floatDragShield';
+          shield.style.cssText = 'position:fixed;inset:0;z-index:99990;cursor:grabbing;background:transparent;';
+          document.body.appendChild(shield);
+        }
+        try { hdr.setPointerCapture(ev.pointerId); } catch {}
+        curSt.z = ++topZ;
+        cell.style.zIndex = String(curSt.z);
+        cell.classList.add('is-dragging');
+        document.body.classList.add('is-resizing', 'is-float-dragging');
+        const sx = ev.clientX, sy = ev.clientY, ox = curSt.x, oy = curSt.y;
+        let dx = 0, dy = 0, rafId = 0, cleaned = false;
+        const flush = () => {
+          rafId = 0;
+          cell.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        };
+        const onMove = (e) => {
+          dx = Math.max(-ox, e.clientX - sx);
+          dy = Math.max(-oy, e.clientY - sy);
+          if (!rafId) rafId = requestAnimationFrame(flush);
+        };
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          try { hdr.releasePointerCapture(ev.pointerId); } catch {}
+          $('floatDragShield')?.remove();
+          curSt.x = Math.max(0, ox + dx);
+          curSt.y = Math.max(0, oy + dy);
+          cell.style.transform = '';
+          cell.classList.remove('is-dragging');
+          applyFloatRect(cell, curSt);
+          document.body.classList.remove('is-resizing', 'is-float-dragging');
+          hdr.removeEventListener('pointermove', onMove);
+          hdr.removeEventListener('pointerup', cleanup);
+          hdr.removeEventListener('pointercancel', cleanup);
+          window.removeEventListener('blur', cleanup);
+        };
+        hdr.addEventListener('pointermove', onMove);
+        hdr.addEventListener('pointerup', cleanup);
+        hdr.addEventListener('pointercancel', cleanup);
+        window.addEventListener('blur', cleanup);
+      });
+    }
+    toast('🪟 已放入自由浮窗，拖动标题栏可移动，拖动右下角可缩放');
+  }
+
+  function addToTileGrid(accountId) {
+    const sel = $('dockSplitCount');
+    if (sel && sel.value === '1') {
+      sel.value = '2';
+      sel.dispatchEvent(new Event('change'));
+    }
+    const host = $('webviewHost');
+    const cell = document.querySelector(`#webviewHost .wv-cell[data-account-id="${accountId}"]`);
+    if (!host || !cell) return;
+    if (floatState.has(accountId)) {
+      floatState.delete(accountId);
+      cell.classList.remove('wv-float-tile');
+      cell.style.cssText = '';
+    }
+    const visibleTiles = Array.from(host.querySelectorAll('.wv-cell')).filter((c) => !c.classList.contains('wv-hidden') && !c.classList.contains('wv-float-tile'));
+    const ids = new Set(visibleTiles.map((c) => c.dataset.accountId));
+    ids.add(accountId);
+    const total = ids.size;
+    const cols = total <= 1 ? 1 : total <= 2 ? 2 : total <= 4 ? 2 : total <= 6 ? 3 : 4;
+    const rows = Math.ceil(total / cols);
+    host.className = 'webview-host custom-split-grid';
+    host.style.setProperty('--split-cols', String(cols));
+    host.style.setProperty('--split-rows', String(rows));
+    $('emptyHint')?.classList.add('hidden');
+    host.querySelectorAll('.wv-cell').forEach((c) => {
+      if (ids.has(c.dataset.accountId)) {
+        c.className = `wv-cell wv-wall-tile wv-custom-tile${c.classList.contains('is-master') ? ' is-master' : ''}`;
+      }
+    });
+    toast(`◫ 已平铺分屏（当前 ${total} 屏）`);
+  }
+
+  // 3. Global Drag Listeners for Account Cards -> Right Stage (webview-safe)
+  let draggingPlatformId = null;
+
+  const hideOverlay = () => {
+    draggingAcctId = null;
+    draggingPlatformId = null;
+    document.body.classList.remove('is-stage-dragging');
+    $('stageDropOverlay')?.classList.add('hidden');
+  };
+
+  function bindOverlayEvents(ov) {
+    if (!ov || ov._bound) return;
+    ov._bound = true;
+    ov.addEventListener('dragover', (ev) => {
+      if (!draggingAcctId && !draggingPlatformId) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      ov.querySelectorAll('.stage-drop-zone').forEach((z) => {
+        const r = z.getBoundingClientRect();
+        const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+        z.classList.toggle('is-hot', inside);
+      });
+    });
+    ov.addEventListener('drop', async (ev) => {
+      const acctId = draggingAcctId || ev.dataTransfer?.getData('text/acct-id');
+      const platId = draggingPlatformId || ev.dataTransfer?.getData('text/plain');
+      if (!acctId && !platId) return hideOverlay();
+      ev.preventDefault();
+      ev.stopPropagation();
+      let mode = 'float';
+      ov.querySelectorAll('.stage-drop-zone').forEach((z) => {
+        const r = z.getBoundingClientRect();
+        if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
+          mode = z.dataset.dropMode || 'float';
+        }
+      });
+      const dropX = ev.clientX;
+      const dropY = ev.clientY;
+      hideOverlay();
+
+      const st = await window.musehub?.getState?.();
+      const accounts = st?.accounts || [];
+      let acct = acctId ? accounts.find((a) => a.id === acctId) : null;
+      if (!acct && platId) {
+        acct = accounts.find((a) => a.platform === platId);
+        if (!acct) return toast('该平台下暂无账号，请先点击「+ 加号」创建');
+      }
+      if (!acct) return;
+
+      document.querySelector('.studio-nav-btn[data-wb-view="workspace"]')?.click();
+      if (typeof window.ensureWebview === 'function') window.ensureWebview(acct);
+      if (mode === 'tile') addToTileGrid(acct.id);
+      else makeCellFloating(acct.id, dropX, dropY);
+    });
+  }
+
+  document.addEventListener('dragstart', (ev) => {
+    const card = ev.target?.closest?.('.acct-v2, .acct-card');
+    if (card && card.dataset?.id) {
+      draggingAcctId = card.dataset.id;
+      draggingPlatformId = null;
+      document.body.classList.add('is-stage-dragging');
+      const ov = getOrCreateOverlay();
+      bindOverlayEvents(ov);
+      ov?.classList.remove('hidden');
+      return;
+    }
+    const railItem = ev.target?.closest?.('.rail-item[data-platform], #floatingDock .dock-btn[data-dock-platform]');
+    if (railItem) {
+      const pid = railItem.dataset?.platform || railItem.dataset?.dockPlatform;
+      if (pid) {
+        draggingPlatformId = pid;
+        draggingAcctId = null;
+        document.body.classList.add('is-stage-dragging');
+        const ov = getOrCreateOverlay();
+        bindOverlayEvents(ov);
+        ov?.classList.remove('hidden');
+      }
+    }
+  });
+  document.addEventListener('dragend', hideOverlay);
+  document.addEventListener('drop', (ev) => {
+    if (!ev.target?.closest?.('#stageDropOverlay')) hideOverlay();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') hideOverlay();
+  });
+
+  // 4. Fingerprint-Browser-Style One-Click & Custom Floating Window Arranger
+  function arrangeFloatingWindows({ mode = 'auto', cols = 0, rows = 0, zoom = 'auto' } = {}) {
+    const pane = $('primaryPane');
+    if (!pane) return;
+    const floatCells = Array.from(document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile'));
+    if (!floatCells.length) return toast('当前还没有打开的浮窗（可先从左侧或底部拖出几个窗口）');
+
+    // Sort deterministically by current left/top position so arrangement feels natural
+    floatCells.sort((a, b) => {
+      const sa = floatState.get(a.dataset.accountId) || { x: 0, y: 0 };
+      const sb = floatState.get(b.dataset.accountId) || { x: 0, y: 0 };
+      if (Math.abs(sa.y - sb.y) > 80) return sa.y - sb.y;
+      return sa.x - sb.x;
+    });
+
+    const pr = pane.getBoundingClientRect();
+    const pad = 10;
+    const gap = 8;
+    const dockReserve = document.body.classList.contains('dock-is-collapsed') ? 16 : 78;
+    const availW = Math.max(360, Math.floor(pr.width - pad * 2));
+    const availH = Math.max(280, Math.floor(pr.height - pad - dockReserve));
+    const n = floatCells.length;
+    const customZoomNum = zoom === 'auto' ? null : Number(zoom);
+
+    if (mode === 'cascade') {
+      const cw = Math.min(540, Math.max(380, Math.floor(availW * 0.46)));
+      const ch = Math.min(620, Math.max(380, Math.floor(availH * 0.78)));
+      const stepX = Math.min(46, Math.max(24, Math.floor((availW - cw) / Math.max(1, n - 1))));
+      const stepY = Math.min(36, Math.max(20, Math.floor((availH - ch) / Math.max(1, n - 1))));
+      floatCells.forEach((cell, idx) => {
+        const id = cell.dataset.accountId;
+        const st = floatState.get(id) || { x: 0, y: 0, w: cw, h: ch, z: ++topZ, maximized: false, alpha: 1 };
+        st.maximized = false;
+        st.x = pad + idx * stepX;
+        st.y = pad + idx * stepY;
+        st.w = cw;
+        st.h = ch;
+        st.z = ++topZ;
+        st.customZoom = customZoomNum;
+        st._lastZoom = undefined;
+        floatState.set(id, st);
+        applyFloatRect(cell, st);
+      });
+      return toast(`📑 已阶梯级联排列 ${n} 个浮窗`);
+    }
+
+    let c = Number(cols) || 0;
+    let r = Number(rows) || 0;
+    if (!c) {
+      if (n <= 1) c = 1;
+      else if (n === 2) c = 2;
+      else if (n === 3) c = 3;
+      else if (n === 4) c = 2;
+      else if (n <= 6) c = 3;
+      else if (n <= 8) c = 4;
+      else if (n === 9) c = 3;
+      else c = 4;
+    }
+    if (!r) r = Math.ceil(n / c);
+
+    const cellW = Math.max(260, Math.floor((availW - gap * (c - 1)) / c));
+    const cellH = Math.max(220, Math.floor((availH - gap * (r - 1)) / r));
+
+    floatCells.forEach((cell, idx) => {
+      const id = cell.dataset.accountId;
+      const colIdx = idx % c;
+      const rowIdx = Math.floor(idx / c);
+      const st = floatState.get(id) || { x: 0, y: 0, w: cellW, h: cellH, z: ++topZ, maximized: false, alpha: 1 };
+      st.maximized = false;
+      st.x = pad + colIdx * (cellW + gap);
+      st.y = pad + rowIdx * (cellH + gap);
+      st.w = cellW;
+      st.h = cellH;
+      st.z = ++topZ;
+      st.customZoom = customZoomNum;
+      st._lastZoom = undefined;
+      floatState.set(id, st);
+      applyFloatRect(cell, st);
+    });
+    const zLabel = customZoomNum ? `${Math.round(customZoomNum * 100)}%` : '智能清晰字号';
+    toast(`⊞ 已排列 ${n} 个浮窗（${c}×${r} · ${zLabel}）`);
+  }
+
+  function closeAllFloatingWindows() {
+    const floatCells = Array.from(document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile'));
+    if (!floatCells.length) return toast('当前没有打开的浮窗');
+    floatCells.forEach((cell) => {
+      const closeBtn = cell.querySelector('.wv-float-close');
+      if (closeBtn) closeBtn.click();
+    });
+    toast(`已关闭全部 ${floatCells.length} 个浮窗`);
+  }
+
+  // Bind ⊞ 排列浮窗 popover menu
+  const arrBtn = $('btnArrangeFloats');
+  const arrMenu = $('arrangeFloatsMenu');
+  if (arrBtn && arrMenu) {
+    arrBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      $('multiScreenMenu')?.classList.add('hidden');
+      arrMenu.classList.toggle('hidden');
+    });
+    arrMenu.addEventListener('click', (ev) => ev.stopPropagation());
+    document.addEventListener('click', () => arrMenu.classList.add('hidden'));
+
+    arrMenu.querySelectorAll('[data-arr]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const a = btn.dataset.arr;
+        const zoomVal = $('arrCustomZoom')?.value || 'auto';
+        if (a === 'auto') arrangeFloatingWindows({ mode: 'auto', zoom: zoomVal });
+        else if (a === 'cols-2') arrangeFloatingWindows({ cols: 2, zoom: zoomVal });
+        else if (a === 'cols-3') arrangeFloatingWindows({ cols: 3, zoom: zoomVal });
+        else if (a === 'cols-4') arrangeFloatingWindows({ cols: 4, zoom: zoomVal });
+        else if (a === 'grid-2x2') arrangeFloatingWindows({ cols: 2, rows: 2, zoom: zoomVal });
+        else if (a === 'grid-3x2') arrangeFloatingWindows({ cols: 3, rows: 2, zoom: zoomVal });
+        else if (a === 'cascade') arrangeFloatingWindows({ mode: 'cascade', zoom: zoomVal });
+        arrMenu.classList.add('hidden');
+      });
+    });
+
+    $('btnApplyCustomArrange')?.addEventListener('click', () => {
+      const cols = Math.max(1, Math.min(6, Number($('arrCustomCols')?.value || 3)));
+      const rows = Math.max(0, Math.min(4, Number($('arrCustomRows')?.value || 0)));
+      const zoom = $('arrCustomZoom')?.value || 'auto';
+      arrangeFloatingWindows({ cols, rows, zoom });
+      arrMenu.classList.add('hidden');
+    });
+
+    $('btnCloseAllFloats')?.addEventListener('click', () => {
+      closeAllFloatingWindows();
+      arrMenu.classList.add('hidden');
+    });
+  }
+
+  // 5. Wire #btnFloatActive ("缩小" button in workspace subbar)
+  window.AIHUBStageDrag = { makeCellFloating, arrangeFloatingWindows, closeAllFloatingWindows };
+  $('btnFloatActive')?.addEventListener('click', () => {
+    const activeCell = document.querySelector('#webviewHost .wv-cell.wv-visible') || document.querySelector('.acct-v2.active, .acct-card.active');
+    const id = activeCell?.dataset?.accountId || activeCell?.dataset?.id;
+    const pane = $('primaryPane');
+    if (!id || !pane) return toast('当前没有可缩小的页面');
+    const pr = pane.getBoundingClientRect();
+    // Place neatly near the top-right of the stage
+    makeCellFloating(id, pr.left + pr.width - 220, pr.top + 260);
+  });
+
+  if (typeof window.renderRecentStrip === 'function') window.renderRecentStrip();
+})();

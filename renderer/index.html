@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIHUB — 多号 AI 隔离与主控协同工作台</title>
+  <script>
+    (function(){try{var s=localStorage.getItem('aihub_studio_theme')||'light';if(['dark','light','spatial','warm'].indexOf(s)<0)s='light';document.documentElement.setAttribute('data-apple-skin',s);document.documentElement.setAttribute('data-theme',s==='dark'?'dark':'light');}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- 1. Leftmost Platform Rail -->
+    <aside id="railPane" class="rail">
+      <div class="brand-dot" title="AIHUB — 多号 AI 隔离与主控协同工作台">
+        <img src="../assets/icon.png" alt="AIHUB" class="brand-icon" />
+      </div>
+      <nav id="platformRail" class="rail-list"></nav>
+      <div class="rail-bottom">
+        <button id="btnAddCustomPlatform" class="rail-util" title="添加自定义网站图标与内置网页到左侧栏">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button id="btnOpenMcp" class="rail-util hidden" title="本地 MCP 与安全设置">🔌</button>
+        <button id="btnOpenDataDir" class="rail-util hidden" title="打开隔离数据目录">📁</button>
+        <button id="btnRailSettings" class="rail-util rail-settings-btn" data-wb-view="settings" title="设置 (Alt+7)">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 2. Account List Sidebar -->
+    <aside id="sidebarPane" class="sidebar">
+      <div class="sidebar-hdr">
+        <div class="side-hdr-text">
+          <div id="curPlatformTitle" class="side-title">Muse</div>
+          <div id="curPlatformCount" class="side-sub">0 个隔离账号</div>
+        </div>
+        <div class="side-hdr-btns">
+          <button id="btnBatchAdd" class="btn-ghost btn-xs" title="一键批量添加多个 Muse 或其他平台隔离账号">📥 批量</button>
+          <button id="btnAddAccount" class="btn-primary btn-xs">+ 加号</button>
+          <button id="btnCollapseSidebar" class="icon-btn" title="收起账号栏 (Ctrl+B)">«</button>
+        </div>
+      </div>
+      <div class="side-search-bar">
+        <input id="sideAcctSearch" class="side-search-input" type="text" placeholder="🔍 搜索账号..." />
+        <button id="btnSyncMuseAvatars" class="btn-ghost btn-xs" title="自动同步已上线 Muse 账号的真实头像与剩余额度">🔄 同步</button>
+        <button id="btnSortAcctsByNum" class="btn-ghost btn-xs" title="按编号自动排序账号">🔢</button>
+      </div>
+      <div id="sideRecentStrip" class="side-recent-strip hidden"></div>
+      <div id="accountList" class="account-list"></div>
+      <div class="sidebar-footer">
+        <span class="sec-pill">🛡️ 独立 Partition 隔离 · 零静默 Shell</span>
+      </div>
+    </aside>
+
+    <!-- Draggable Splitter 1: Sidebar <-> Main Stage -->
+    <div id="resizerSidebar" class="v-resizer" title="左右拖动调整账号栏宽度（双击恢复默认）"></div>
+
+    <!-- 3. Main Stage -->
+    <main class="main">
+      <!-- Top-Row Primary Navigation Bar (6 Major Modules) -->
+      <header class="topbar studio-topbar">
+        <div class="studio-top-left">
+          <div class="panel-toggles">
+            <button id="btnToggleRail" class="icon-btn" title="隐藏 / 显示最左平台栏">☰</button>
+            <button id="btnToggleSidebar" class="icon-btn" title="隐藏 / 显示左侧账号栏 (Ctrl+B)">◧</button>
+          </div>
+          <div class="studio-brand" title="AIHUB — 多号 AI 隔离与主控协同工作台">
+            <strong>AIHUB</strong><span>STUDIO</span>
+          </div>
+        </div>
+
+        <nav id="studioPrimaryNav" class="studio-nav" aria-label="主功能导航">
+          <button class="studio-nav-btn is-active" data-wb-view="workspace">
+            <span class="studio-nav-idx">01</span><span>工作台</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="overview">
+            <span class="studio-nav-idx">02</span><span>运行总览</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="collab">
+            <span class="studio-nav-idx">03</span><span>协作</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="batches">
+            <span class="studio-nav-idx">04</span><span>批次任务</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="review">
+            <span class="studio-nav-idx">05</span><span>复盘</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="approvals">
+            <span class="studio-nav-idx">06</span><span>审批</span>
+            <em id="wbApprovalBadge" class="studio-nav-badge hidden">0</em>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="proxypool" title="路由器代理池 · 订阅导入 · 随机/手动分配 (Alt+7)">
+            <span class="studio-nav-idx">07</span><span>代理池</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="notebook" title="全局笔记本 · 随时收录与引用 AI 对话">
+            <span class="studio-nav-idx">08</span><span>笔记本</span>
+          </button>
+          <button class="studio-nav-btn" data-wb-view="creative" title="创作工作台 · 无限画布 DAG 工作流与模板">
+            <span class="studio-nav-idx">09</span><span>创作工作台</span>
+          </button>
+        </nav>
+
+        <div class="studio-top-right">
+          <button id="btnToggleMasterHub" class="btn-hub btn-sm" title="显示 / 隐藏右侧主控监控墙 (Ctrl+\)">🎛️ 监控墙</button>
+          <button id="btnOpenBatchSkills" class="btn-ghost btn-sm" title="技能中心：装技能与查看本地已装技能库">🧩 技能</button>
+          <button id="btnOpenProTools" class="btn-ghost btn-sm" title="指纹体检 · IP对齐时区 · 分屏预设 · 加密备份 · 定时桌面提醒">🧰 工具箱</button>
+          <button id="btnOpenAiCopilot" class="btn-accent btn-sm" title="AI 管家：故障诊断与对话助手（支持复用已登录号 + API 直连）">🤖 AI管家</button>
+          <button id="btnQuickTranslate" class="btn-ghost btn-sm" title="全局快捷翻译（英文↔中文，免配置免费翻译）">🌐 翻译</button>
+          <button id="btnOpenCookies" class="btn-ghost btn-sm" title="一键导入 / 导出账号 Cookie（免扫码秒登）">🍪 Cookie</button>
+          <button id="btnOpenDesktop" class="btn-ghost btn-sm" title="受控桌面 AI 联动">🖥️ 桌面AI</button>
+          <button id="btnToggleTheme" class="btn-ghost btn-sm" title="切换暗夜黑曜 / 极白机能双主题">☀️ 极白</button>
+        </div>
+      </header>
+
+      <!-- Workspace-Specific Slim Sub-Toolbar (visible in Workspace view; all IDs preserved) -->
+      <div id="workspaceSubbar" class="ws-subbar">
+        <div class="ws-subbar-left">
+          <div class="nav-btns">
+            <button id="btnBack" class="icon-btn" title="后退">←</button>
+            <button id="btnForward" class="icon-btn" title="前进">→</button>
+            <button id="btnReload" class="icon-btn" title="刷新当前账号">↻</button>
+            <button id="btnFloatActive" class="icon-btn" title="缩小为半透明迷你浮窗（可自由拖动与缩放）">⧉</button>
+            <button id="btnCloseTab" class="icon-btn" title="关闭当前页面（释放内存，不删账号）">✕</button>
+          </div>
+          <div class="active-meta">
+            <span id="activeName" class="active-name">未选择账号</span>
+            <div id="museConnModeSeg" class="wb-seg" style="margin-left:2px;" title="切换 ⚡ 协议极速模式 / 网页完整模式">
+              <button type="button" class="wb-seg-btn" data-conn-mode="protocol">⚡ 协议</button>
+              <button type="button" class="wb-seg-btn is-active" data-conn-mode="web">网页</button>
+            </div>
+            <span id="activeProxyBadge" class="badge badge-muted">系统代理</span>
+            <span id="activeIpBadge" class="badge badge-ip">IP 未测</span>
+            <span id="activeUrlText" class="url-pill" title=""></span>
+          </div>
+        </div>
+        <div class="ws-subbar-right">
+          <button id="btnOpenFleetBoard" class="btn-ghost btn-xs" title="2D 舰队实时状态看板">🏢 看板</button>
+          <button id="btnOpenStudioHub" class="btn-accent btn-xs" title="多 Muse 拉群接力 · {{item}} 分片派单 · 提示词模板">👥 工作协同</button>
+          <button id="btnProbeAllIps" class="btn-ghost btn-xs" title="并发测试当前平台全部账号出口 IP 并检测撞 IP">🌐 测IP</button>
+          <div class="multi-screen-wrap">
+            <button id="btnArrangeFloats" class="btn-ghost btn-xs" title="一键排列所有打开的浮窗（支持自适应平铺、自定义行列与统一字号缩放）">⊞ 排列浮窗 ▾</button>
+            <div id="arrangeFloatsMenu" class="multi-screen-menu arrange-menu hidden">
+              <div class="arr-sec-title">⚡ 指纹浏览器式一键排列</div>
+              <button type="button" class="ms-opt" data-arr="auto">✨ 一键自适应平铺（清晰字号）</button>
+              <div class="arr-preset-grid">
+                <button type="button" class="mini-act" data-arr="cols-2">2列平铺</button>
+                <button type="button" class="mini-act" data-arr="cols-3">3列平铺</button>
+                <button type="button" class="mini-act" data-arr="cols-4">4列平铺</button>
+                <button type="button" class="mini-act" data-arr="grid-2x2">2×2 网格</button>
+                <button type="button" class="mini-act" data-arr="grid-3x2">3×2 网格</button>
+                <button type="button" class="mini-act" data-arr="cascade">📑 阶梯级联</button>
+              </div>
+              <div class="arr-sep"></div>
+              <div class="arr-sec-title">🎛️ 自定义行列 &amp; 字号</div>
+              <div class="arr-custom-row">
+                <label>列 <input id="arrCustomCols" type="number" min="1" max="6" value="3" /></label>
+                <label>行 <input id="arrCustomRows" type="number" min="0" max="4" value="0" title="0 表示自动计算行数" /></label>
+                <label>缩放
+                  <select id="arrCustomZoom">
+                    <option value="auto" selected>智能清晰</option>
+                    <option value="1">100%</option>
+                    <option value="0.9">90%</option>
+                    <option value="0.8">80%</option>
+                    <option value="0.7">70%</option>
+                    <option value="0.6">60%</option>
+                    <option value="0.5">50%</option>
+                  </select>
+                </label>
+              </div>
+              <div class="arr-custom-actions">
+                <button type="button" id="btnApplyCustomArrange" class="btn-primary btn-xs" style="flex:1;">⊞ 应用自定义排列</button>
+                <button type="button" id="btnCloseAllFloats" class="mini-act mini-act-danger" title="关闭全部浮窗（不销毁登录态）">全关</button>
+              </div>
+            </div>
+          </div>
+          <div class="multi-screen-wrap">
+            <button id="btnToggleSplit" class="btn-ghost btn-xs" title="切换单屏 / 2屏 / 4屏 / 6屏 / 8屏">◫ 多屏 ▾</button>
+            <div id="multiScreenMenu" class="multi-screen-menu hidden">
+              <button class="ms-opt" data-mode="1">▢ 单屏（1屏）</button>
+              <button class="ms-opt" data-mode="2">◫ 双屏（左右对比）</button>
+              <button class="ms-opt" data-mode="4">⊞ 4屏（2×2）</button>
+              <button class="ms-opt" data-mode="6">▦ 6屏（3×2）</button>
+              <button class="ms-opt" data-mode="8">☷ 8屏（4×2）</button>
+            </div>
+          </div>
+          <button id="btnOpenDispatch" class="btn-ghost btn-xs">🚀 群发</button>
+        </div>
+      </div>
+
+      <!-- Slim 2x3 Wall Mode Control Bar (visible only in wall mode) -->
+      <div id="wallControlBar" class="wall-bar hidden">
+        <div class="wall-bar-left">
+          <span class="wall-title">📺 6-Muse 实时画面墙（主控 + 5 副号同屏运作监控）</span>
+          <span id="wallSummaryBadge" class="badge badge-muted">加载中...</span>
+        </div>
+        <div class="wall-bar-actions">
+          <button id="btnWallWarmup" class="btn-ghost btn-xs">⚡ 预热全部</button>
+          <button id="btnWallProbeAll" class="btn-ghost btn-xs">🌐 全部测IP</button>
+          <button id="btnWallBackCards" class="btn-primary btn-xs">📋 返回主控指挥台</button>
+          <button id="btnWallExit" class="btn-ghost btn-xs">✕ 退出监控</button>
+        </div>
+      </div>
+
+      <!-- Main Stage Flex Container: Primary Pane <-> Resizer <-> Monitor Pane -->
+      <section id="stageGrid" class="stage-grid">
+        <div id="primaryPane" class="pane">
+          <div id="loadBar" class="load-bar hidden"></div>
+          <div id="errorBanner" class="error-banner hidden">
+            <span id="errorBannerText">页面加载失败</span>
+            <div class="error-banner-btns">
+              <button id="btnErrorRetry" class="btn-ghost btn-xs">↻ 重试</button>
+              <button id="btnErrorProxy" class="btn-ghost btn-xs">⚙️ 查代理</button>
+              <button id="btnErrorDismiss" class="icon-btn">✕</button>
+            </div>
+          </div>
+
+          <div id="emptyHint" class="empty-hint">
+            <div class="empty-title">AIHUB 多号 AI 隔离与主控协同工作台</div>
+            <p>每个账号拥有独立本地 Partition 目录（Cookie / 登录态物理隔离）与专属 Clash 端口固定出口 IP。</p>
+            <p class="empty-tip">所有板块边框均可拖动伸缩，顶部可一键隐藏/展开任意栏位。</p>
+          </div>
+
+          <!-- Split Mode Floating Header on Right Pane -->
+          <div id="splitFloatHdr" class="split-float-hdr hidden">
+            <span>右屏：</span>
+            <select id="splitAccountSelect" class="select-sm"></select>
+            <button id="btnCloseSplit" class="icon-btn">✕</button>
+          </div>
+
+          <!-- Split Mode Vertical Resizer Handle -->
+          <div id="resizerSplit" class="v-resizer split-resizer hidden" title="左右拖动调整双屏比例（双击恢复 50/50）"></div>
+
+          <!-- Single persistent host for ALL <webview> cells so mode switches NEVER reload any page -->
+          <div id="webviewHost" class="webview-host"></div>
+          <div id="protocolPane" class="hidden" style="position:absolute;inset:0;z-index:35;background:#f8fafc;display:flex;flex-direction:column;padding:18px 22px 72px;gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border,rgba(148,163,184,0.2));padding-bottom:10px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <strong id="protoAcctName" style="font-size:15px;">Muse</strong>
+                <span id="protoAcctQuota" class="wb-badge ok">可用 100%</span>
+                <span id="protoAcctRemain" class="wb-badge info">剩余 待查</span>
+                <span id="protoAcctNet" class="wb-mono" style="font-size:12px;color:var(--text-dim,#64748b);"></span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button id="btnProtoSync" class="btn-ghost btn-xs">🔄 同步最新回复</button>
+                <button id="btnProtoToWeb" class="btn-ghost btn-xs">🌐 切回网页</button>
+              </div>
+            </div>
+            <div id="protoMsgLog" style="flex:1;overflow-y:auto;padding:14px;border-radius:12px;background:var(--surface-2,rgba(148,163,184,0.08));font-size:13px;line-height:1.65;white-space:pre-wrap;color:var(--text,#0f172a);">⚡ 协议极速模式已就绪 — 直接在下方输入指令发送，免渲染重网页，更省内存。</div>
+            <div style="display:flex;gap:8px;align-items:flex-end;">
+              <div class="proto-tools-bar" style="display:flex;gap:4px;align-items:center;">
+                <button type="button" id="btnProtoToolAttach" class="icon-btn proto-tool-btn" title="上传图片或文件附件">＋</button>
+                <button type="button" id="btnProtoToolTpl" class="icon-btn proto-tool-btn" title="插入快捷提示词模板">⚡</button>
+                <button type="button" id="btnProtoToolNote" class="icon-btn proto-tool-btn" title="引用笔记本里的笔记">📒</button>
+                <button type="button" id="btnProtoToolWorkflow" class="icon-btn proto-tool-btn" title="一键插入创意工作台工作流 JSON 提示词">✨</button>
+              </div>
+              <textarea id="protoInput" class="wb-textarea" rows="2" style="flex:1;resize:none;" placeholder="给当前 Muse 发消息（Enter 发送，Shift+Enter 换行）..."></textarea>
+              <button id="btnProtoSend" class="btn-primary" style="height:44px;padding:0 18px;">⚡ 发送</button>
+            </div>
+          </div>
+
+          <!-- Floating Glass Bottom App Dock (centered inside left workspace pane) -->
+          <div id="floatingDock" class="floating-dock">
+            <button class="dock-btn" data-dock-action="group" title="微信风多 Muse 群聊协作室"><span>💬</span><small>群聊</small></button>
+            <button class="dock-btn" data-dock-action="office" title="60fps 2D 办公室看板"><span>🏢</span><small>办公室</small></button>
+            <div class="dock-sep"></div>
+            <button class="dock-btn" data-dock-platform="x" data-dock-name="X-主号" data-dock-url="https://x.com"><span>𝕏</span><small>X</small></button>
+            <button class="dock-btn" data-dock-platform="youtube" data-dock-name="YouTube" data-dock-url="https://www.youtube.com"><span>▶️</span><small>YouTube</small></button>
+            <button class="dock-btn" data-dock-platform="bilibili" data-dock-name="哔哩哔哩" data-dock-url="https://www.bilibili.com"><span>📺</span><small>B站</small></button>
+            <button class="dock-btn" data-dock-platform="xhs" data-dock-name="小红书" data-dock-url="https://www.xiaohongshu.com"><span>📕</span><small>小红书</small></button>
+            <button class="dock-btn" data-dock-platform="douyin" data-dock-name="抖音" data-dock-url="https://www.douyin.com"><span>🎵</span><small>抖音</small></button>
+            <button class="dock-btn" data-dock-platform="tiktok" data-dock-name="TikTok" data-dock-url="https://www.tiktok.com"><span>🎬</span><small>TikTok</small></button>
+            <button class="dock-btn" data-dock-platform="toutiao" data-dock-name="今日头条" data-dock-url="https://www.toutiao.com"><span>📰</span><small>头条</small></button>
+            <div class="dock-sep"></div>
+            <div class="dock-split-ctrl" title="设置从底部 Dock 打开软件时的分屏数量（1~9 屏可自定义）">
+              <select id="dockSplitCount" class="dock-split-select">
+                <option value="1">单屏</option>
+                <option value="2">2屏</option>
+                <option value="3">3屏</option>
+                <option value="4">4屏</option>
+                <option value="6">6屏</option>
+                <option value="8">8屏</option>
+                <option value="custom">自定义</option>
+              </select>
+              <input id="dockSplitCustomNum" class="dock-split-num hidden" type="number" min="1" max="9" value="3" title="自定义分屏数量 (1~9)" />
+            </div>
+            <div class="dock-sep"></div>
+            <button class="dock-btn" id="btnDockCollapse" title="收起/展开底部 Dock"><span>▾</span><small>收起</small></button>
+          </div>
+        </div>
+
+        <!-- Draggable Splitter 2: Primary Pane <-> Right Monitor Pane -->
+        <div id="resizerMonitor" class="v-resizer hidden" title="左右拖动调整中间区域与监控墙宽度（双击恢复默认）"></div>
+
+        <!-- Master Hub Right Monitor & Orchestration Pane -->
+        <aside id="monitorPane" class="monitor-pane hidden">
+          <div class="mon-hdr">
+            <div class="mon-hdr-top">
+              <div class="mon-hdr-title">
+                <span>🎛️ 主控指挥台</span>
+                <span id="monPollBadge" class="badge badge-ok">实时监控</span>
+              </div>
+              <div class="mon-hdr-quick">
+                <button id="btnFoldMonitorTop" class="mini-act" title="折叠 / 展开顶部工具条与总线，腾出监控空间">▾ 折叠顶栏</button>
+                <button id="btnCloseMasterHub" class="mini-act" title="收起右侧主控指挥台 (Ctrl+\)">» 收起</button>
+              </div>
+            </div>
+            <div class="mon-hdr-btns">
+              <button id="btnQuickSyncAll" class="btn-ghost btn-xs" title="一键把全员当前任务和已完成清单同步给所有 Muse，防止做重">📡 同步防撞车</button>
+              <button id="btnSwitchWall" class="btn-ghost btn-xs" title="展开 6 个 Muse 实时画面 2x3 同屏监控">📺 画面墙</button>
+              <button id="btnWarmupSubs" class="btn-ghost btn-xs" title="后台启动 5 个副号，使其上线并回报状态">⚡ 预热</button>
+              <button id="btnRefreshMonitor" class="icon-btn" title="立即刷新 5 副号状态">↻</button>
+            </div>
+          </div>
+
+          <!-- Three Mode Tabs: Live Monitor / Video Patrol / Shared Ledger -->
+          <div class="mon-tabs">
+            <button id="tabBtnMonitor" class="mon-tab active">📡 监控派单</button>
+            <button id="tabBtnPatrol" class="mon-tab">🎬 视频巡检 <span id="patrolWorkingBadge" class="tab-cnt tab-cnt-warn">0</span></button>
+            <button id="tabBtnLedger" class="mon-tab">📋 台账 <span id="ledgerCountBadge" class="tab-cnt">0</span></button>
+          </div>
+
+          <!-- Always-Visible Auto-Relay Data Bus Strip (True Muse-1 <-> Sub-Muses Auto Communication) -->
+          <div class="bus-bar">
+            <label class="hub-opt-chk" title="开启后自动监听主控 Muse-1 输出的 [[AIHUB_SEND:...]] / [[AIHUB_READ:...]] 指令，自动直发给副号并把回复自动传回主控">
+              <input id="chkAutoBus" type="checkbox" checked />
+              <span class="bus-title">🔗 主控自动总线</span>
+            </label>
+            <span id="busStatusPill" class="bus-pill">监听中</span>
+            <button id="btnTeachMasterBus" class="btn-hub btn-xs" title="一键发送协议说明给主控 Muse-1，教会它直接通过总线指挥其他 5 个号并自动收回复">🤖 教主控直连副号</button>
+          </div>
+
+          <!-- TAB 1: Live Monitor & Smart Dispatch -->
+          <div id="tabPanelMonitor" class="mon-tab-panel">
+            <!-- Collapsible Command Orchestration Strip: Master <-> 5 Sub-Muses -->
+            <div id="monCmdSection" class="mon-cmd">
+              <div class="mon-cmd-hdr">
+                <span class="mon-lbl">📝 主控派发与拆单</span>
+                <button id="btnToggleCmdBox" class="mini-act" title="收起 / 展开派发区，腾出更多监控卡片空间">▾ 收起派发区</button>
+              </div>
+              <div id="monCmdBody" class="mon-cmd-body">
+                <div id="monTargetsWrap" class="mon-targets-wrap">
+                  <div class="mon-targets-hdr">
+                    <span class="mon-lbl">目标副号：<span id="hubSubChipCount" class="mon-subchip-cnt"></span></span>
+                    <button type="button" id="btnToggleSubChips" class="mini-act" title="收起或展开全部目标副号">▾ 收起全部</button>
+                  </div>
+                  <div id="hubTargetChips" class="hub-chip-row"></div>
+                </div>
+                <textarea id="hubPromptInput" rows="3" placeholder="• 群发：写一段指令点「🚀 群发副号」&#10;• 不撞车拆单：每行写 1 个不同选题，点「🎯 按行一对一拆单」自动分给不同 Muse 并登记台账！"></textarea>
+                <div id="hubDupPreview" class="dup-warn hidden"></div>
+                <div class="mon-cmd-actions">
+                  <button id="btnGrabMaster" class="btn-ghost btn-xs" title="读取主控 Muse-1 最新输出填入上方">📥 抓主控末条</button>
+                  <button id="btnHubDispatch" class="btn-accent btn-xs" title="把同一段指令发给勾选的副号">🚀 群发副号</button>
+                  <button id="btnHubSplitDispatch" class="btn-hub btn-xs" title="把输入框按行拆分，第1行发第1个勾选副号、第2行发第2个... 自动查重+自动登记台账+互相告知">🎯 按行一对一拆单</button>
+                  <button id="btnAggregateToMaster" class="btn-primary btn-xs" title="收集勾选副号的最新输出并注入回主控 Muse-1 输入框">📤 汇总回主控</button>
+                </div>
+                <div class="mon-targets-divider mon-cmd-divider">
+                  <button type="button" id="btnToggleSubChipsBar" class="mon-divider-pill" title="点击收起或展开目标副号列表">▾ 收起副号</button>
+                </div>
+                <div class="mon-cmd-opts">
+                  <label class="hub-opt-chk" title="强烈推荐开启：发任务时自动在开头附带其他 Muse 当前在做的和历史已做的选题，防止做重复视频">
+                    <input id="hubAttachLedger" type="checkbox" checked />
+                    <span>🛡️ 派发自动附带防撞车台账</span>
+                  </label>
+                  <label class="hub-opt-chk" title="默认开启：点击派发后无需切进副号窗口，直接自动发送给目标 Muse">
+                    <input id="hubAutoSubmit" type="checkbox" checked />
+                    <span>⚡ 直接发送（免切窗）</span>
+                  </label>
+                </div>
+                <div id="hubActionLog" class="hub-mini-log hidden"></div>
+              </div>
+            </div>
+
+            <!-- Live 5-Muse Status Cards -->
+            <div id="monitorCards" class="mon-cards"></div>
+          </div>
+
+          <!-- TAB 2: Video Production Patrol & Cross-Muse Data Sync -->
+          <div id="tabPanelPatrol" class="mon-tab-panel hidden">
+            <div id="patrolKpiRow" class="patrol-kpi-row">
+              <div class="kpi-box"><div class="kpi-num kpi-warn" id="kpiMaking">0</div><div class="kpi-lbl">🎬 制作/推送中</div></div>
+              <div class="kpi-box"><div class="kpi-num kpi-ok" id="kpiDone">0</div><div class="kpi-lbl">✅ 已推/完成</div></div>
+              <div class="kpi-box"><div class="kpi-num kpi-info" id="kpiVideos">0</div><div class="kpi-lbl">🎞️ 页面成片</div></div>
+              <div class="kpi-box"><div class="kpi-num kpi-err" id="kpiAlerts">0</div><div class="kpi-lbl">⚠️ 额度/撞车</div></div>
+            </div>
+
+            <div id="patrolAlertBox" class="dup-warn hidden" style="margin: 6px 10px 0;"></div>
+
+            <div class="patrol-toolbar">
+              <div class="patrol-btn-row">
+                <button id="btnAutoRollCall" class="btn-accent btn-xs" title="一键给已进对话的副号发今日台账汇报指令 → 自动等回完 → 自动提取入台账并汇总填给主控">📢 一键催报→汇总主控</button>
+                <button id="btnRunPatrolNow" class="btn-primary btn-xs" title="立刻深度扫描 6 个 Muse 的视频生成状态、成片数与选题">🔍 立即巡检</button>
+                <button id="btnPatrolSyncAll" class="btn-hub btn-xs" title="把实时汇总的「各号正在做+已做视频」同步发给所有活跃 Muse 实现数据互通">🔄 互知同步全员</button>
+                <button id="btnCopyPatrolMd" class="btn-ghost btn-xs" title="复制 Markdown 视频巡检日报">📋 复制日报</button>
+              </div>
+              <div class="patrol-opt-row">
+                <label class="hub-opt-chk" title="每 60 秒自动后台巡检 6 个 Muse 的视频产出、额度与重题">
+                  <input id="chkAutoPatrol" type="checkbox" checked />
+                  <span>⏱️ 自动巡检 (60s)</span>
+                </label>
+                <label class="hub-opt-chk" title="默认关闭防脏数据：仅由拆单、手动登记或主控核准写入正式台账；勾选后巡检自动入账">
+                  <input id="chkAutoSyncLedger" type="checkbox" />
+                  <span>📥 巡检自动入台账</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="rollCallBanner" class="rollcall-banner hidden">
+              <span id="rollCallText">⏳ 正在等待副号回报台账...</span>
+              <div class="rollcall-btns">
+                <button id="btnRollCallFinishNow" class="btn-primary btn-xs">⚡ 提前汇总</button>
+                <button id="btnRollCallCancel" class="btn-ghost btn-xs">取消</button>
+              </div>
+            </div>
+
+            <div id="patrolMatrix" class="patrol-matrix"></div>
+          </div>
+
+          <!-- TAB 3: Shared Cross-Muse Task Ledger & Anti-Duplicate Board -->
+          <div id="tabPanelLedger" class="mon-tab-panel hidden">
+            <div class="ledger-toolbar">
+              <button id="btnSyncAwarenessAll" class="btn-accent btn-xs" title="把全部台账 + 实时动态一键通报给所有已启动的 Muse，让彼此知道各自在做什么">📡 广播态势给全部Muse</button>
+              <button id="btnAutoExtractLedger" class="btn-primary btn-xs" title="扫描各 Muse 最新聊天内容，自动抽取「选题/《书名号》」登记进台账">🔍 从聊天自动提取</button>
+              <button id="btnFeedLedgerToMaster" class="btn-ghost btn-xs" title="把完整总台账填入主控 Muse-1 输入框">📤 喂给主控</button>
+              <button id="btnCopyLedger" class="btn-ghost btn-xs" title="复制 Markdown 总台账">📋 复制</button>
+            </div>
+
+            <div class="ledger-add-box">
+              <div class="ledger-add-row">
+                <select id="ledgerAcctSelect" class="select-xs"></select>
+                <select id="ledgerStatusSelect" class="select-xs">
+                  <option value="进行中">进行中</option>
+                  <option value="已推草稿">已推草稿</option>
+                  <option value="已完成">已完成</option>
+                </select>
+                <button id="btnAddLedgerTask" class="btn-primary btn-xs">+ 登记</button>
+              </div>
+              <input id="ledgerTopicInput" class="ledger-input" type="text" placeholder="输入视频选题/任务（如：闻鸡起舞），输入时自动实时查重..." />
+              <div id="ledgerDupWarn" class="dup-warn hidden"></div>
+            </div>
+
+            <div class="ledger-filter-row">
+              <div class="ledger-pills">
+                <button class="mini-act active-pill" data-lfilter="all">全部</button>
+                <button class="mini-act" data-lfilter="进行中">进行中</button>
+                <button class="mini-act" data-lfilter="已推草稿">已推草稿</button>
+                <button class="mini-act" data-lfilter="已完成">已完成</button>
+              </div>
+              <input id="ledgerSearchInput" class="ledger-search" type="text" placeholder="搜选题/查重..." />
+            </div>
+
+            <div id="ledgerList" class="ledger-list"></div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Full-Stage Workbench Views (Overview / Collab / Batches / Review / Approvals) -->
+      <section id="workbenchViews" class="wb-views hidden">
+        <div id="wbViewOverview" class="wb-panel hidden" data-wb-panel="overview"></div>
+        <div id="wbViewCollab" class="wb-panel hidden" data-wb-panel="collab"></div>
+        <div id="wbViewBatches" class="wb-panel hidden" data-wb-panel="batches"></div>
+        <div id="wbViewReview" class="wb-panel hidden" data-wb-panel="review"></div>
+        <div id="wbViewApprovals" class="wb-panel hidden" data-wb-panel="approvals"></div>
+        <div id="wbViewProxyPool" class="wb-panel hidden" data-wb-panel="proxypool"></div>
+        <div id="wbViewNotebook" class="wb-panel hidden" data-wb-panel="notebook"></div>
+        <div id="wbViewCreative" class="wb-panel hidden" data-wb-panel="creative"></div>
+        <div id="wbViewSettings" class="wb-panel hidden" data-wb-panel="settings"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Add / Edit Account -->
+  <div id="modalAccount" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-hdr">
+        <h3 id="modalAccountTitle">新增隔离账号</h3>
+        <button class="icon-btn close-modal" data-close="modalAccount">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="editAccountId" />
+        <label class="field">
+          <span>所属平台</span>
+          <select id="acctPlatform"></select>
+        </label>
+        <label class="field">
+          <span>账号名称（如 Muse-3 / GPT-2）</span>
+          <input id="acctName" type="text" placeholder="Muse-3" />
+        </label>
+        <label class="field">
+          <span>目标网址</span>
+          <input id="acctUrl" type="text" placeholder="https://muse.ai" />
+        </label>
+        <label class="field">
+          <span>从代理池选择节点（可选，选中后自动填入下方代理地址）</span>
+          <div class="input-with-btn">
+            <select id="acctProxyPoolPick" style="flex:1;min-width:0;">
+              <option value="">-- 手动填写或走系统默认 --</option>
+            </select>
+            <button id="btnModalTestPool" class="btn-ghost btn-xs" type="button" title="重新并发测速代理池全部节点并刷新延迟">⚡ 测延迟</button>
+            <button id="btnModalProbeIp" class="btn-ghost btn-xs" type="button" title="立即测试当前选中/填写代理的真实出口 IP、地区与延迟">🌐 测IP</button>
+          </div>
+          <div id="acctProxyProbeResult" class="muted" style="margin-top:3px;"></div>
+        </label>
+        <label class="field">
+          <span>独立代理地址（可选，支持 Clash 独立端口或 Tailscale 节点代理）</span>
+          <input id="acctProxy" type="text" placeholder="留空走系统代理；例: http://127.0.0.1:42002 或 socks5://100.x.x.x:1080" />
+        </label>
+        <label class="field">
+          <span>备注 / 节点说明</span>
+          <input id="acctNote" type="text" placeholder="如：Clash 42002 -> Muse-2 节点" />
+        </label>
+        <label class="check-row">
+          <input id="acctIsMaster" type="checkbox" />
+          <span>设为该平台「主控号 ★」（主控监控墙默认以该号为核心指挥）</span>
+        </label>
+        <div id="acctFpSection" class="fp-section">
+          <div class="fp-hdr">
+            <span>🛡️ 独立浏览器指纹与进程容器</span>
+            <span class="fp-pill">防关联隔离</span>
+          </div>
+          <div class="fp-row">
+            <label class="check-row">
+              <input id="acctFpEnabled" type="checkbox" checked />
+              <span>启用独立指纹 (UA / Canvas / WebGL / Audio)</span>
+            </label>
+            <label class="check-row">
+              <input id="acctFpWebrtc" type="checkbox" checked />
+              <span>禁止 WebRTC 真实 IP 泄漏</span>
+            </label>
+          </div>
+          <label class="field">
+            <span>伪装时区 (Timezone)</span>
+            <select id="acctFpTimezone">
+              <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
+              <option value="America/Los_Angeles">America/Los_Angeles (UTC-8)</option>
+              <option value="America/New_York">America/New_York (UTC-5)</option>
+              <option value="Asia/Tokyo">Asia/Tokyo (UTC+9)</option>
+              <option value="Europe/London">Europe/London (UTC+0)</option>
+              <option value="Asia/Singapore">Asia/Singapore (UTC+8)</option>
+            </select>
+          </label>
+          <div id="acctFpSummary" class="fp-summary">保存后自动生成独立设备指纹</div>
+          <div class="fp-actions">
+            <button type="button" id="btnRegenFp" class="btn-ghost btn-xs">🎲 换新指纹</button>
+            <button type="button" id="btnLaunchContainerFromModal" class="btn-accent btn-xs">📦 启动独立 Chromium 容器</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button id="btnDeleteAccount" class="btn-danger hidden">删除账号</button>
+        <div class="ftr-right">
+          <button class="btn-ghost close-modal" data-close="modalAccount">取消</button>
+          <button id="btnSaveAccount" class="btn-primary">保存并生效</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Batch Add Accounts -->
+  <div id="modalBatchAdd" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>📥 批量添加独立隔离账号（自动分配分区与端口）</h3>
+        <button class="icon-btn close-modal" data-close="modalBatchAdd">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="dispatch-bar">
+          <button id="btnBatchModeSeq" class="btn-primary btn-xs">⚡ 一键顺延生成 N 个</button>
+          <button id="btnBatchModeLines" class="btn-ghost btn-xs">📝 按行自定义粘贴</button>
+        </div>
+
+        <label class="field">
+          <span>所属平台</span>
+          <select id="batchPlatform"></select>
+        </label>
+
+        <!-- Mode A: Sequential Generator -->
+        <div id="batchSeqPanel" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <label class="field">
+              <span>名称前缀</span>
+              <input id="batchPrefix" type="text" value="Muse-" placeholder="Muse-" />
+            </label>
+            <label class="field">
+              <span>起始编号</span>
+              <input id="batchStartNum" type="number" min="1" value="7" />
+            </label>
+            <label class="field">
+              <span>添加数量（1~30）</span>
+              <input id="batchCount" type="number" min="1" max="30" value="4" />
+            </label>
+          </div>
+          <label class="field">
+            <span>起始独立代理（可选，例：http://127.0.0.1:42007；留空走系统默认）</span>
+            <input id="batchStartProxy" type="text" placeholder="留空走系统默认；填 http://127.0.0.1:42007 可按端口号自动递增" />
+          </label>
+          <label class="check-row">
+            <input id="batchAutoIncPort" type="checkbox" checked />
+            <span>代理端口号自动顺延递增（如 42007 → 42008 → 42009…）</span>
+          </label>
+          <label class="field">
+            <span>统一备注（可选）</span>
+            <input id="batchNote" type="text" placeholder="如：视频号备用副号" />
+          </label>
+        </div>
+
+        <!-- Mode B: Custom Lines Paste -->
+        <div id="batchLinesPanel" class="hidden" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="info-banner">
+            每行一个账号，支持格式：<code>账号名</code> 或 <code>账号名 | 代理地址 | 备注</code>（也支持逗号或 <code>----</code> 分隔）。
+          </div>
+          <label class="field">
+            <span>自定义账号列表</span>
+            <textarea id="batchLinesText" rows="6" class="mono" placeholder="Muse-7 | http://127.0.0.1:42007 | 历史号备用&#10;Muse-8 | http://127.0.0.1:42008 | 美女号备用"></textarea>
+          </label>
+        </div>
+
+        <div id="batchPreviewBox" class="log-box"></div>
+      </div>
+      <div class="modal-ftr">
+        <div class="ftr-right">
+          <button class="btn-ghost close-modal" data-close="modalBatchAdd">取消</button>
+          <button id="btnRunBatchAdd" class="btn-accent">确认批量添加</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Local Desktop AI Target -->
+  <div id="modalAddDesktop" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-hdr">
+        <h3>🖥️ 新增本地 AI 客户端</h3>
+        <button class="icon-btn close-modal" data-close="modalAddDesktop">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>客户端名称</span>
+          <input id="dtName" type="text" placeholder="如：Cursor / ChatCut / Claude Desktop" />
+        </label>
+        <label class="field">
+          <span>窗口关键字（用于唤起已打开的窗口）</span>
+          <input id="dtKeyword" type="text" placeholder="如：Cursor / ChatCut / Claude" />
+        </label>
+        <label class="field">
+          <span>可执行程序路径（.exe，可选，填了可一键直接启动）</span>
+          <div class="input-with-btn">
+            <input id="dtExePath" type="text" placeholder="C:\...\App.exe" />
+            <button id="btnPickExe" class="btn-ghost btn-sm" type="button">📂 浏览</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>备注说明</span>
+          <input id="dtNote" type="text" placeholder="如：本地代码/视频工作台" />
+        </label>
+      </div>
+      <div class="modal-ftr">
+        <div class="ftr-right">
+          <button class="btn-ghost close-modal" data-close="modalAddDesktop">取消</button>
+          <button id="btnSaveDesktop" class="btn-primary">添加客户端</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Batch Dispatch (Unified Controller) -->
+  <div id="modalDispatch" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>🚀 统一任务派发器（一个入口管所有 Muse / 多号 AI）</h3>
+        <button class="icon-btn close-modal" data-close="modalDispatch">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="dispatch-bar">
+          <span>选择目标账号：</span>
+          <button id="btnPickSubMuses" class="btn-ghost btn-xs">仅 5 个 Muse 副号</button>
+          <button id="btnPickAllMuse" class="btn-ghost btn-xs">全选 Muse</button>
+          <button id="btnPickAllAccts" class="btn-ghost btn-xs">全选全部</button>
+          <button id="btnPickNone" class="btn-ghost btn-xs">清空</button>
+        </div>
+        <div id="dispatchTargets" class="target-grid"></div>
+        <label class="field">
+          <span>要分发给选中账号的指令 / 提示词</span>
+          <textarea id="dispatchText" rows="5" placeholder="输入提示词，将同时填入所有勾选的 AI 账号输入框..."></textarea>
+        </label>
+        <label class="check-row">
+          <input id="dispatchAutoSubmit" type="checkbox" checked />
+          <span>填入后直接自动发送（无需切窗点击发送；取消勾选则仅填入输入框核对）</span>
+        </label>
+        <div id="dispatchLog" class="log-box hidden"></div>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn-ghost close-modal" data-close="modalDispatch">关闭</button>
+        <button id="btnRunDispatch" class="btn-accent">立即批量投递</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Safe Desktop AI Handoff -->
+  <div id="modalDesktop" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>🖥️ 受控桌面 AI 联动（DeepSeek Harness / Antigravity / 本地客户端）</h3>
+        <button class="icon-btn close-modal" data-close="modalDesktop">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-banner">
+          安全机制：仅支持<strong>「写入剪贴板 + 启动或唤起目标窗口到前台」</strong>，不执行任何静默 Shell 命令。唤起后按 <code>Ctrl+V</code> 即可投递。
+        </div>
+        <div class="dispatch-bar">
+          <span>常用桌面目标：</span>
+          <button id="btnRefreshWindows" class="btn-ghost btn-xs">↻ 扫描已打开窗口</button>
+        </div>
+        <div id="desktopPresetRow" class="chip-row"></div>
+        <label class="field">
+          <span>目标窗口关键字（支持进程名或标题关键词）</span>
+          <input id="desktopKeyword" type="text" value="Antigravity" placeholder="Antigravity / DeepSeek / Cursor / Claude" />
+        </label>
+        <div id="openWindowsWrap" class="win-list hidden"></div>
+        <label class="field">
+          <span>投递内容（将写入剪贴板）</span>
+          <textarea id="desktopText" rows="4" placeholder="输入要交给反重力或 DeepSeek Harness 的任务说明..."></textarea>
+        </label>
+        <div id="desktopResult" class="log-box hidden"></div>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn-ghost close-modal" data-close="modalDesktop">关闭</button>
+        <button id="btnRunDesktopHandoff" class="btn-primary">写入剪贴板并唤起窗口</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Local MCP & Security -->
+  <div id="modalMcp" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>🔌 本地双向 MCP Server（12 个编排、巡检与防撞车台账工具）</h3>
+        <button class="icon-btn close-modal" data-close="modalMcp">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mcp-status-row">
+          <span id="mcpStatusPill" class="badge badge-ok">运行中 · 仅监听 127.0.0.1</span>
+          <button id="btnRotateToken" class="btn-ghost btn-xs">🔑 重置 Token</button>
+        </div>
+        <label class="field">
+          <span>反重力（Antigravity）/ DeepSeek Harness / Claude Code 接入配置 JSON</span>
+          <textarea id="mcpConfigJson" rows="7" readonly class="mono"></textarea>
+        </label>
+        <div class="dispatch-bar">
+          <button id="btnCopyMcpJson" class="btn-primary btn-xs">📋 一键复制配置</button>
+          <span class="muted">12 个工具：list_accounts · get_all_status · get_video_patrol · read_latest_reply · switch_account · send_prompt · broadcast_prompt · probe_all_ips · get_task_ledger · upsert_task_ledger · sync_awareness_to_muses · desktop_handoff</span>
+        </div>
+        <hr class="sep" />
+        <label class="check-row">
+          <input id="secConfirmDesktop" type="checkbox" />
+          <span>MCP 触发桌面 AI 联动时强制弹窗人工确认（强烈推荐开启）</span>
+        </label>
+        <label class="check-row">
+          <input id="secAllowAutoSubmit" type="checkbox" />
+          <span>允许外部 MCP 自动发送消息（默认关闭，仅填入输入框防误发）</span>
+        </label>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn-primary close-modal" data-close="modalMcp">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: 1-Click Cookie Import / Export -->
+  <div id="modalCookies" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>🍪 一键导入 / 导出账号 Cookie（免扫码秒登）</h3>
+        <button class="icon-btn close-modal" data-close="modalCookies">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="studio-hint">
+          支持 4 种格式自动识别：<strong>裸 <code>hatch_sess</code> 值</strong> · <strong><code>Cookie:</code> 请求头</strong> · <strong>Cookie-Editor JSON 数组</strong> · <strong>Netscape cookies.txt</strong>。导入后直接写入该账号独立隔离分区并自动刷新。
+        </div>
+        <label class="field">
+          <span>选择目标账号</span>
+          <select id="cookieAccountSelect" class="select-sm"></select>
+        </label>
+        <label class="field">
+          <span>粘贴 Cookie 内容（或点下方导出当前账号）</span>
+          <textarea id="cookieRawInput" rows="7" class="mono" placeholder="粘贴 Cookie-Editor 导出的 JSON、Cookie: hatch_sess=... 或纯 hatch_sess 值..."></textarea>
+        </label>
+        <div id="cookieResultBox" class="log-box hidden"></div>
+      </div>
+      <div class="modal-ftr">
+        <button id="btnDoExportCookies" class="btn-ghost">📤 导出当前账号 Cookie</button>
+        <button class="btn-ghost close-modal" data-close="modalCookies">关闭</button>
+        <button id="btnDoImportCookies" class="btn-primary">🍪 一键导入并刷新</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Fleet Studio Hub (Group Relay / Shard Dispatch / Prompt Templates) -->
+  <div id="modalStudioHub" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>👥 工作协同中心（拉群接力 · 分片派单 · 模板库）</h3>
+        <button class="icon-btn close-modal" data-close="modalStudioHub">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="studio-tabs">
+          <button class="studio-tab-btn active" data-tab="relay">💬 拉群接力圆桌</button>
+          <button class="studio-tab-btn" data-tab="shard">⚡ {{item}} 分片派单</button>
+          <button class="studio-tab-btn" data-tab="templates">📝 提示词模板中心</button>
+        </div>
+
+        <!-- Tab 1: WeChat-Style Interactive Group Chat Room -->
+        <div class="studio-tab-pane" data-pane="relay">
+          <div class="gc-members-hdr">
+            <span>👥 群成员（点击头像卡片直接 <code>@他</code>，勾选增减成员）</span>
+            <button id="btnExportRelayMd" class="btn-ghost btn-xs">📋 导出聊天 Markdown</button>
+          </div>
+          <div id="studioRelayAccounts" class="gc-member-strip"></div>
+
+          <div class="gc-mode-bar">
+            <span class="muted">协作模式：</span>
+            <button class="gc-mode-pill active" data-mode="free">🕊️ 自由</button>
+            <button class="gc-mode-pill" data-mode="broadcast">⚡ 并行</button>
+            <button class="gc-mode-pill" data-mode="review">🔍 评审</button>
+            <button class="gc-mode-pill" data-mode="relay">🏃 接力</button>
+            <button class="gc-mode-pill" data-mode="commander">🎯 指挥官</button>
+          </div>
+
+          <div id="gcChatStream" class="gc-chat-stream">
+            <div class="gc-empty-msg">👋 欢迎来到 AIHUB 群聊协作室！点上方成员卡片即可 <code>@指定成员</code>，或切换「并行 / 评审 / 接力」模式一键协同。</div>
+          </div>
+
+          <div class="gc-input-row">
+            <input id="studioRelayPrompt" type="text" placeholder="输入群聊消息...（点击上方头像卡片可 @指定成员，回车发送）" />
+            <button id="btnRunGroupRelay" class="btn-primary">发送</button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Shard Dispatch -->
+        <div class="studio-tab-pane hidden" data-pane="shard">
+          <label class="field">
+            <span>勾选参与分片的账号</span>
+            <div id="studioShardAccounts" class="studio-chip-grid"></div>
+          </label>
+          <label class="field">
+            <span>任务模板（用 <code>{{item}}</code> 占位）</span>
+            <textarea id="studioShardTemplate" rows="3" placeholder="例如：请围绕「{{item}}」写一篇 X 简中爆款短推..."></textarea>
+          </label>
+          <label class="field">
+            <span>子任务列表（每行一个，自动轮询分片派发给选中账号）</span>
+            <textarea id="studioShardItems" rows="4" placeholder="OpenAI GPT-6.3&#10;Google Gemini 4 Neon 2&#10;Anthropic Claude Opus 5.6"></textarea>
+          </label>
+          <div class="dispatch-bar">
+            <button id="btnShardDryRun" class="btn-ghost">🧪 干跑预演 (Dry Run)</button>
+            <button id="btnShardExecute" class="btn-primary">⚡ 正式分片派发</button>
+          </div>
+          <pre id="studioShardLog" class="log-box hidden"></pre>
+        </div>
+
+        <!-- Tab 3: Prompt Templates -->
+        <div class="studio-tab-pane hidden" data-pane="templates">
+          <div class="tpl-add-row">
+            <input id="tplAliasInput" type="text" placeholder="/别名 如 /爆款" style="width:120px" />
+            <input id="tplNameInput" type="text" placeholder="模板名称" style="flex:1" />
+            <button id="btnSaveTemplate" class="btn-primary btn-xs">+ 保存模板</button>
+          </div>
+          <textarea id="tplContentInput" rows="3" placeholder="输入提示词模板内容（支持 {{item}} 占位符）..." style="margin-bottom:10px"></textarea>
+          <div id="studioTemplateList" class="tpl-list"></div>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn-ghost close-modal" data-close="modalStudioHub">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: 2D Fleet Office Status Board (60fps Full-Size Canvas + Card View) -->
+  <div id="modalFleetBoard" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-hdr">
+        <h3>🏢 2D 机能办公室实时看板 (60fps)</h3>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span id="fleetBoardSummary" class="muted"></span>
+          <button id="btnFleetSkinToggle" class="btn-ghost btn-xs" title="切换角色形象：混搭 / 全员奶蛙 / 全员Jolly">🐸 混搭</button>
+          <button id="btnFleetViewToggle" class="btn-ghost btn-xs">📋 切卡片视图</button>
+          <button id="btnFleetBoardProbe" class="btn-ghost btn-xs">🌐 全员测 IP</button>
+          <button class="icon-btn close-modal" data-close="modalFleetBoard">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding:12px">
+        <canvas id="fleetOfficeCanvas" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--border);display:block"></canvas>
+        <div id="fleetBoardGrid" class="office-grid hidden"></div>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn-primary close-modal" data-close="modalFleetBoard">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Batch Install Skills to Multiple Muse Accounts -->
+  <div id="modalBatchSkills" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>🧩 技能中心（装技能 · 技能库）</h3>
+        <button class="icon-btn close-modal" data-close="modalBatchSkills">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="bs-top-tabs">
+          <button type="button" class="bs-top-tab is-active" data-bs-top="install">🚀 装技能</button>
+          <button type="button" class="bs-top-tab" data-bs-top="library">📚 技能库 <span id="bsLibCountBadge" class="wb-badge info pp-mini-badge">0</span></button>
+        </div>
+
+        <div id="bsPaneInstall">
+        <div class="bs-modes">
+          <button type="button" class="bs-mode-btn is-active" data-bs-mode="chat">💬 方式 1：对话式批量装技能</button>
+          <button type="button" class="bs-mode-btn" data-bs-mode="page">📂 方式 2：Muse 技能页批量导入</button>
+        </div>
+
+        <div class="bs-grid">
+          <div>
+            <div class="fp-hdr">
+              <span>本地技能库 (SKILL.md)</span>
+              <button type="button" id="btnOpenLocalSkillsDir" class="btn-ghost btn-xs">📁 打开本地技能目录</button>
+            </div>
+            <input id="bsSkillSearch" class="wb-input" type="text" placeholder="搜索本地技能名称或描述..." />
+            <div id="bsLocalSkillList" class="bs-skill-list"></div>
+          </div>
+
+          <div>
+            <label class="field">
+              <span>GitHub 技能链接（可选，每行 1 个 URL）</span>
+              <textarea id="bsGithubUrls" rows="4" placeholder="https://github.com/owner/repo/blob/main/SKILL.md"></textarea>
+            </label>
+            <div id="bsPageUrlWrap" class="hidden" style="margin-top:8px;">
+              <label class="field">
+                <span>目标技能页 URL（留空则自动识别页面「技能/Skills」入口或跳转 /skills）</span>
+                <input id="bsSkillsPageUrl" type="text" placeholder="留空自动识别，或填完整技能页地址..." />
+              </label>
+            </div>
+            <div style="margin-top:10px;">
+              <div class="fp-hdr">
+                <span>目标 Muse 账号</span>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" id="btnBsSelectAllMuse" class="btn-ghost btn-xs">全选 Muse</button>
+                  <button type="button" id="btnBsWarmup" class="btn-hub btn-xs">⚡ 预热已选</button>
+                </div>
+              </div>
+              <div id="bsAccountList" class="bs-acct-grid"></div>
+            </div>
+          </div>
+        </div>
+
+        <pre id="bsLog" class="bs-log">就绪：选择本地技能或粘贴 GitHub 链接，勾选目标账号后执行批量安装。</pre>
+        </div>
+
+        <div id="bsPaneLibrary" class="hidden">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+            <input id="bsLibSearch" class="wb-input" style="flex:1;" type="text" placeholder="搜索已安装技能的名称或功能描述..." />
+            <button type="button" id="btnBsLibOpenDir" class="btn-ghost btn-xs">📁 打开技能目录</button>
+          </div>
+          <div id="bsLibGrid" class="bs-lib-grid"></div>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button type="button" id="btnBsCopyBundle" class="btn-ghost">📋 复制技能包内容</button>
+        <div class="ftr-right">
+          <button type="button" class="btn-ghost close-modal" data-close="modalBatchSkills">关闭</button>
+          <button type="button" id="btnBsRun" class="btn-primary">🚀 开始批量安装</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Custom Platform / Built-in Web App -->
+  <div id="modalAddPlatform" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-hdr">
+        <h3>➕ 添加自定义网站图标与内置网页</h3>
+        <button class="icon-btn close-modal" data-close="modalAddPlatform">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>网站 / 平台名称</span>
+          <input id="customPlatName" type="text" placeholder="例如：B站 / 知乎 / 即梦 / Canva" />
+        </label>
+        <label class="field">
+          <span>内置网页地址 (URL)</span>
+          <input id="customPlatUrl" type="text" placeholder="https://www.bilibili.com" />
+        </label>
+        <label class="field">
+          <span>图标（支持 Emoji、单个汉字/字母，或直接填图片/Favicon URL）</span>
+          <div class="input-with-btn">
+            <input id="customPlatIcon" type="text" placeholder="📺 或 B 或 https://.../favicon.ico" />
+            <button id="btnAutoFavicon" class="btn-ghost btn-xs" type="button" title="按上方网址自动填入网站官方 Favicon 图标">🌐 自动抓图标</button>
+          </div>
+        </label>
+        <div class="chip-row" id="customPlatEmojiBar">
+          <button type="button" class="mini-act" data-emoji="📺">📺</button>
+          <button type="button" class="mini-act" data-emoji="🌐">🌐</button>
+          <button type="button" class="mini-act" data-emoji="⚡">⚡</button>
+          <button type="button" class="mini-act" data-emoji="🎨">🎨</button>
+          <button type="button" class="mini-act" data-emoji="📝">📝</button>
+          <button type="button" class="mini-act" data-emoji="🛒">🛒</button>
+          <button type="button" class="mini-act" data-emoji="🎵">🎵</button>
+          <button type="button" class="mini-act" data-emoji="🔥">🔥</button>
+          <button type="button" class="mini-act" data-emoji="💼">💼</button>
+          <button type="button" class="mini-act" data-emoji="🤖">🤖</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <label class="field" style="flex:1">
+            <span>图标主题色</span>
+            <input id="customPlatColor" type="color" value="#6366f1" style="height:36px;padding:3px" />
+          </label>
+          <label class="check-row" style="margin-top:18px">
+            <input id="customPlatAutoAcct" type="checkbox" checked />
+            <span>自动建首个隔离账号并打开</span>
+          </label>
+        </div>
+        <p class="muted">提示：添加后常驻最左侧栏，支持上下拖拽排序；右键该图标可随时移除。</p>
+      </div>
+      <div class="modal-ftr">
+        <div class="ftr-right">
+          <button class="btn-ghost close-modal" data-close="modalAddPlatform">取消</button>
+          <button id="btnSaveCustomPlatform" class="btn-primary">添加到左侧栏</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Pro Tools (Audit / Locale Sync / Split Presets / Encrypted Backup / Desktop Notify) -->
+  <div id="modalProTools" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-hdr">
+        <h3>🧰 AIHUB 专业工具箱</h3>
+        <button class="icon-btn close-modal" data-close="modalProTools">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="pt-tabs">
+          <button type="button" class="pt-tab-btn is-active" data-pt-tab="audit">🛡️ 指纹体检</button>
+          <button type="button" class="pt-tab-btn" data-pt-tab="locale">🌍 IP对齐时区</button>
+          <button type="button" class="pt-tab-btn" data-pt-tab="presets">◫ 分屏预设</button>
+          <button type="button" class="pt-tab-btn" data-pt-tab="backup">🔐 加密备份</button>
+          <button type="button" class="pt-tab-btn" data-pt-tab="notify">🔔 桌面提醒</button>
+        </div>
+
+        <div id="ptPaneAudit" class="pt-pane">
+          <div class="pt-row">
+            <button type="button" id="btnPtRunAudit" class="btn-primary btn-xs">🔍 立即体检全部账号</button>
+            <button type="button" id="btnPtOpenLeakTest" class="btn-ghost btn-xs">🌐 当前窗口打开 WebRTC 检测页</button>
+          </div>
+          <div id="ptAuditBody"></div>
+        </div>
+
+        <div id="ptPaneLocale" class="pt-pane hidden">
+          <div class="pt-row">
+            <button type="button" id="btnPtSyncAllLocale" class="btn-primary btn-xs">🌍 全员按出口 IP 自动对齐时区/语言</button>
+          </div>
+          <div id="ptLocaleBody"></div>
+        </div>
+
+        <div id="ptPanePresets" class="pt-pane hidden">
+          <div id="ptPresetsGrid" class="pt-grid"></div>
+          <div class="pt-row" style="margin-top:10px;">
+            <input id="ptPresetName" class="wb-input" type="text" placeholder="自定义预设名（如：早间剪辑4屏）" />
+            <input id="ptPresetIds" class="wb-input" type="text" placeholder="账号名或平台，逗号分隔（如：Muse-1,Muse-2,xhs,douyin）" />
+            <button type="button" id="btnPtSavePreset" class="btn-primary btn-xs">+ 保存预设</button>
+          </div>
+        </div>
+
+        <div id="ptPaneBackup" class="pt-pane hidden">
+          <div class="pt-row">
+            <input id="ptBackupPwd" class="wb-input" type="password" placeholder="可选：加密 / 解密密码（留空则导出明文 JSON）" />
+            <button type="button" id="btnPtExportBackup" class="btn-primary btn-xs">📤 导出全局备份</button>
+            <button type="button" id="btnPtImportBackup" class="btn-accent btn-xs">📥 一键恢复备份</button>
+          </div>
+          <pre id="ptBackupLog" class="pt-log">支持导出全部账号、代理、指纹、台账、协作群聊、批次与自定义预设；填写密码即启用 AES-256-GCM 加密。</pre>
+        </div>
+
+        <div id="ptPaneNotify" class="pt-pane hidden">
+          <div class="pt-row">
+            <label class="check-row"><input id="ptNotifyEnabled" type="checkbox" checked /><span>开启后台定时巡检与 Windows 原生弹窗提醒</span></label>
+            <select id="ptNotifyInterval" class="wb-select">
+              <option value="60">每 60 秒</option>
+              <option value="120" selected>每 120 秒</option>
+              <option value="300">每 300 秒</option>
+            </select>
+            <label class="check-row"><input id="ptNotifySound" type="checkbox" checked /><span>双音提示音</span></label>
+            <button type="button" id="btnPtTestNotify" class="btn-ghost btn-xs">🔔 测试弹窗+提示音</button>
+          </div>
+          <pre id="ptNotifyLog" class="pt-log">就绪：将在发现新撞 IP、待审批事项或额度异常时发送原生系统通知。</pre>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button type="button" class="btn-primary close-modal" data-close="modalProTools">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./utils.js"></script>
+  <script src="./app.js"></script>
+  <script src="./office-canvas.js"></script>
+  <script src="./studio-features.js"></script>
+  <script src="./workbench-views.js"></script>
+  <script src="./batch-skills.js"></script>
+  <script src="./pro-tools.js"></script>
+  <script src="./proxy-pool.js"></script>
+  <script src="./stage-drag.js"></script>
+  <script src="./ai-copilot.js"></script>
+  <script src="./protocol-studio.js"></script>
+  <script src="./creative-studio.js"></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+{
+  "name": "muse-hub",
+  "productName": "AIHUB",
+  "version": "1.2.0",
+  "description": "AIHUB — 多账号 AI 隔离、主控协同与防撞车工作台（支持 Muse / GPT / DeepSeek / Gemini / Grok 独立分区、Clash/Tailscale 独立代理、主控防撞车台账与 MCP 双向联动）",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/regression.test.js",
+    "pack:dir": "electron-builder --win --dir",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.aihub.musehub",
+    "productName": "AIHUB",
+    "directories": {
+      "output": "dist-installer"
+    },
+    "files": [
+      "electron/**/*",
+      "renderer/**/*",
+      "assets/**/*",
+      "DESIGN.md",
+      "使用说明书.md",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  }
+}

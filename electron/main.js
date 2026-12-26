@@ -1,0 +1,1572 @@
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { pathToFileURL } = require('url');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const { app, BrowserWindow, ipcMain, session, net, dialog, shell, clipboard, safeStorage, Notification, Menu } = require('electron');
+const { ConfigStore } = require('./store');
+const { ensureFingerprint, LOCALE_PRESETS } = require('./fingerprint');
+const { fetchSubscription, parseSubscriptionText, tcpPing } = require('./proxyPool');
+const { LocalMcpServer } = require('./mcpServer');
+const { listVisibleWindows, handoffToDesktopWindow, launchOrFocusDesktopApp } = require('./desktopBridge');
+const { fetchMuseQuotaDirect, saveMediaToDownloadsAndReveal } = require('./museProtocol');
+const { fetchMuseHistoryDirect, sendMusePromptDirect } = require('./museNoiseClient');
+
+// Support custom userData directory on another drive (e.g. D:\MuseHubData) via bootstrap pointer file
+const DEFAULT_USER_DATA_DIR = path.join(app.getPath('appData'), 'muse-hub');
+const BOOTSTRAP_PATH_FILE = path.join(app.getPath('appData'), 'muse-hub-path.json');
+let resolvedUserDataDir = DEFAULT_USER_DATA_DIR;
+try {
+  if (fs.existsSync(BOOTSTRAP_PATH_FILE)) {
+    const bp = JSON.parse(fs.readFileSync(BOOTSTRAP_PATH_FILE, 'utf-8'));
+    if (bp && typeof bp.customDataDir === 'string' && bp.customDataDir.trim()) {
+      const target = path.resolve(bp.customDataDir.trim());
+      fs.mkdirSync(target, { recursive: true });
+      resolvedUserDataDir = target;
+    }
+  }
+} catch (err) {
+  console.error('[bootstrap] failed to read custom data dir, falling back to default:', err.message);
+}
+app.setPath('userData', resolvedUserDataDir);
+
+// Single-instance lock so double-clicking launcher focuses existing window instead of conflicting on MCP port
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+}
+
+let mainWindow = null;
+let store = null;
+let mcpServer = null;
+
+// Clean Chrome desktop User-Agent (removes "Electron/xx" so Google / Meta OAuth login works reliably)
+function getCleanChromeUA() {
+  const base = app.userAgentFallback || '';
+  return base
+    .replace(/\s*Electron\/[^\s]+/g, '')
+    .replace(/\s*muse-hub\/[^\s]+/gi, '')
+    .trim() || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+}
+
+// Partition-scoped proxy credentials (encrypted via Electron safeStorage when available)
+const proxyAuthMap = new Map();
+
+function storeProxyCreds(partition, creds) {
+  if (!creds) { proxyAuthMap.delete(partition); return; }
+  if (safeStorage && safeStorage.isEncryptionAvailable()) {
+    proxyAuthMap.set(partition, { encrypted: safeStorage.encryptString(JSON.stringify(creds)) });
+  } else {
+    proxyAuthMap.set(partition, { plain: creds });
+  }
+}
+
+function readProxyCreds(partition) {
+  const rec = proxyAuthMap.get(partition);
+  if (!rec) return null;
+  try {
+    if (rec.encrypted) return JSON.parse(safeStorage.decryptString(rec.encrypted));
+    return rec.plain || null;
+  } catch { return null; }
+}
+
+function parseRawCookies(rawInput, fallbackUrl = 'https://muse.ai') {
+  let text = String(rawInput || '').trim();
+  if (!text) throw new Error('Cookie 内容不能为空');
+  if (text.toLowerCase().startsWith('cookie:')) text = text.slice(7).trim();
+  const parsedUrl = new URL(fallbackUrl || 'https://muse.ai');
+  const defaultDomain = '.' + parsedUrl.hostname.replace(/^www\./, '');
+  const list = [];
+
+  if (text.startsWith('[') || text.startsWith('{')) {
+    const obj = JSON.parse(text);
+    if (Array.isArray(obj)) {
+      for (const c of obj) {
+        if (!c || typeof c !== 'object' || !c.name) continue;
+        list.push({
+          name: String(c.name).trim(),
+          value: String(c.value ?? '').trim(),
+          domain: c.domain ? String(c.domain).trim() : defaultDomain,
+          path: c.path ? String(c.path) : '/',
+          secure: c.secure !== false,
+          httpOnly: Boolean(c.httpOnly),
+          expirationDate: Number(c.expirationDate || c.expires || c.expiry) || undefined,
+        });
+      }
+    } else if (obj && typeof obj === 'object') {
+      const src = obj.cookies && typeof obj.cookies === 'object' && !Array.isArray(obj.cookies) ? obj.cookies : obj;
+      for (const [k, v] of Object.entries(src)) {
+        if (v === null || v === undefined || typeof v === 'object') continue;
+        list.push({ name: k.trim(), value: String(v).trim(), domain: defaultDomain, path: '/', secure: true, httpOnly: true });
+      }
+    }
+  } else if (text.includes('\t')) {
+    // Netscape cookies.txt
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const parts = trimmed.split('\t');
+      if (parts.length >= 7) {
+        list.push({
+          domain: parts[0].trim() || defaultDomain,
+          path: parts[2].trim() || '/',
+          secure: parts[3].trim().toUpperCase() === 'TRUE',
+          expirationDate: Number(parts[4]) || undefined,
+          name: parts[5].trim(),
+          value: parts[6].trim(),
+          httpOnly: true,
+        });
+      }
+    }
+  } else if (text.includes('=')) {
+    // Cookie header: k1=v1; k2=v2
+    for (const seg of text.split(';')) {
+      const eq = seg.indexOf('=');
+      if (eq <= 0) continue;
+      const name = seg.slice(0, eq).trim();
+      const value = seg.slice(eq + 1).trim();
+      if (name && value) {
+        list.push({ name, value, domain: defaultDomain, path: '/', secure: true, httpOnly: true });
+      }
+    }
+  } else {
+    // Bare hatch_sess token for Muse
+    list.push({ name: 'hatch_sess', value: text, domain: '.muse.ai', path: '/', secure: true, httpOnly: true });
+  }
+  if (!list.length) throw new Error('未能解析出任何有效 Cookie，请检查格式');
+  return list;
+}
+
+function parseProxyInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { mode: 'system', proxyRules: '', auth: null };
+  if (s.toLowerCase() === 'direct') return { mode: 'direct', proxyRules: '', auth: null };
+  try {
+    const u = new URL(s.includes('://') ? s : `http://${s}`);
+    const auth = u.username ? { username: decodeURIComponent(u.username), password: decodeURIComponent(u.password || '') } : null;
+    const hostPort = `${u.hostname}${u.port ? ':' + u.port : ''}`;
+    const scheme = u.protocol.replace(':', '').toLowerCase();
+    const ruleScheme = scheme === 'socks5h' ? 'socks5' : scheme;
+    return {
+      mode: 'fixed_servers',
+      proxyRules: `${ruleScheme}://${hostPort}`,
+      auth,
+    };
+  } catch {
+    return { mode: 'fixed_servers', proxyRules: s, auth: null };
+  }
+}
+
+async function applyProxyForAccount(acct, { forceReconnect = false } = {}) {
+  const part = `persist:${acct.id}`;
+  const sess = session.fromPartition(part);
+  const fp = ensureFingerprint(acct);
+  if (fp && fp.enabled !== false && fp.userAgent) {
+    sess.setUserAgent(fp.userAgent, fp.acceptLanguage || 'zh-CN,zh;q=0.9,en;q=0.8');
+  } else {
+    sess.setUserAgent(getCleanChromeUA());
+  }
+  const parsed = parseProxyInput(acct.proxy);
+
+  if (parsed.auth) {
+    proxyAuthMap.set(part, parsed.auth);
+  } else {
+    proxyAuthMap.delete(part);
+  }
+
+  if (parsed.mode === 'system') {
+    await sess.setProxy({ mode: 'system' });
+  } else if (parsed.mode === 'direct') {
+    await sess.setProxy({ mode: 'direct' });
+  } else {
+    await sess.setProxy({
+      mode: 'fixed_servers',
+      proxyRules: parsed.proxyRules,
+      proxyBypassRules: '<local>',
+    });
+  }
+
+  if (forceReconnect === true) {
+    await sess.closeAllConnections();
+  }
+
+  return parsed;
+}
+
+async function probeExitIp(acct) {
+  const part = `temp-probe-${acct.id}`;
+  const sess = session.fromPartition(part, { cache: false });
+  const endpoints = [
+    { url: 'https://api.ipify.org?format=json', json: true },
+    { url: 'https://checkip.amazonaws.com', json: false },
+    { url: 'https://icanhazip.com', json: false },
+  ];
+  const errors = [];
+
+  try {
+    sess.setUserAgent(getCleanChromeUA());
+    const parsed = parseProxyInput(acct.proxy);
+
+    if (parsed.auth) {
+      proxyAuthMap.set(part, parsed.auth);
+    } else {
+      proxyAuthMap.delete(part);
+    }
+
+    if (parsed.mode === 'system') {
+      await sess.setProxy({ mode: 'system' });
+    } else if (parsed.mode === 'direct') {
+      await sess.setProxy({ mode: 'direct' });
+    } else {
+      await sess.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: parsed.proxyRules,
+        proxyBypassRules: '<local>',
+      });
+    }
+  } catch (err) {
+    return { ok: false, error: `代理配置失败: ${err.message}` };
+  }
+
+  for (const endpoint of endpoints) {
+    try {
+      const t0 = Date.now();
+      const ip = await new Promise((resolve, reject) => {
+        let settled = false;
+        let body = '';
+        let req;
+
+        const finish = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          fn(value);
+        };
+
+        const timer = setTimeout(() => {
+          try {
+            req?.abort();
+          } catch {}
+          finish(reject, new Error('请求超时（5s）'));
+        }, 5000);
+
+        try {
+          req = net.request({
+            method: 'GET',
+            url: endpoint.url,
+            session: sess,
+          });
+
+          req.on('response', (res) => {
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              res.on('data', () => {});
+              res.on('end', () => {
+                finish(reject, new Error(`HTTP 状态码 ${res.statusCode}`));
+              });
+              return;
+            }
+
+            res.on('data', (chunk) => {
+              body += chunk.toString('utf-8');
+            });
+            res.on('error', (err) => finish(reject, err));
+            res.on('end', () => {
+              try {
+                const value = endpoint.json ? JSON.parse(body).ip : body.trim();
+                if (!value || typeof value !== 'string') {
+                  throw new Error('响应中未找到有效 IP');
+                }
+                finish(resolve, value.trim());
+              } catch (err) {
+                finish(reject, new Error(`响应解析失败: ${err.message}`));
+              }
+            });
+          });
+
+          req.on('error', (err) => finish(reject, new Error(`网络请求失败: ${err.message}`)));
+          req.end();
+        } catch (err) {
+          finish(reject, new Error(`请求创建失败: ${err.message}`));
+        }
+      });
+
+      const latencyMs = Math.max(1, Date.now() - t0);
+      let lastRegion = acct.lastRegion || '';
+      try {
+        const geo = await new Promise((resolve) => {
+          let gBody = '';
+          const gTimer = setTimeout(() => resolve(null), 2500);
+          try {
+            const gReq = net.request({ method: 'GET', url: `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=countryCode` });
+            gReq.on('response', (res) => {
+              res.on('data', (c) => { gBody += c.toString('utf-8'); });
+              res.on('end', () => { clearTimeout(gTimer); try { resolve(JSON.parse(gBody)); } catch { resolve(null); } });
+              res.on('error', () => { clearTimeout(gTimer); resolve(null); });
+            });
+            gReq.on('error', () => { clearTimeout(gTimer); resolve(null); });
+            gReq.end();
+          } catch { clearTimeout(gTimer); resolve(null); }
+        });
+        if (geo && geo.countryCode) lastRegion = String(geo.countryCode).toUpperCase();
+      } catch {}
+      store.updateAccount(acct.id, { lastIp: ip, lastLatencyMs: latencyMs, ...(lastRegion ? { lastRegion } : {}) });
+      return { ok: true, ip, latencyMs, region: lastRegion };
+    } catch (err) {
+      errors.push(`${endpoint.url}: ${err.message}`);
+    }
+  }
+
+  return { ok: false, error: `所有 IP 查询接口均失败：${errors.join('；')}` };
+}
+
+async function probeAllIps(platform = '') {
+  const list = store.data.accounts.filter((a) => !platform || a.platform === platform);
+  const results = new Array(list.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= list.length) return;
+
+      const acct = list[index];
+      try {
+        const r = await probeExitIp(acct);
+        results[index] = {
+          id: acct.id,
+          name: acct.name,
+          platform: acct.platform,
+          ...r,
+        };
+      } catch (err) {
+        results[index] = {
+          id: acct.id,
+          name: acct.name,
+          platform: acct.platform,
+          ok: false,
+          error: err.message,
+        };
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(4, list.length) }, () => worker())
+  );
+
+  // Detect IP collisions among successful probes
+  const ipCounts = {};
+  for (const r of results) {
+    if (r.ok && r.ip) ipCounts[r.ip] = (ipCounts[r.ip] || 0) + 1;
+  }
+  const collisions = Object.entries(ipCounts)
+    .filter(([, count]) => count > 1)
+    .map(([ip, count]) => ({ ip, count, accounts: results.filter((r) => r.ip === ip).map((r) => r.name) }));
+  return { results, collisions };
+}
+
+function invokeRendererCommand(channel, payload, timeoutMs = 18000) {
+  return new Promise((resolve) => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return resolve({ ok: false, error: 'MuseHub 主窗口未打开' });
+    }
+    const reqId = crypto.randomBytes(6).toString('hex');
+    const replyChannel = `renderer:reply:${reqId}`;
+    const timer = setTimeout(() => {
+      ipcMain.removeAllListeners(replyChannel);
+      resolve({ ok: false, error: '等待工作区响应超时' });
+    }, timeoutMs);
+
+    ipcMain.once(replyChannel, (_ev, result) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+    mainWindow.webContents.send(channel, { reqId, ...payload });
+  });
+}
+
+async function handleDesktopHandoff(windowKeyword, text, fromMcp = false) {
+  if (fromMcp && store.data.security.requireConfirmOnMcpDesktopHandoff) {
+    const preview = String(text || '').slice(0, 220);
+    const res = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'AIHUB 安全确认 · 桌面 AI 联动',
+      message: `本地 MCP 请求向桌面应用「${windowKeyword}」投递文本`,
+      detail: `操作仅写入剪贴板并唤起目标窗口（不执行任何 Shell 命令）。\n\n文本预览：\n${preview}${String(text || '').length > 220 ? '…' : ''}`,
+      buttons: ['拒绝', '允许投递'],
+      defaultId: 1,
+      cancelId: 0,
+    });
+    if (res.response !== 1) {
+      return { ok: false, denied: true, message: '用户拒绝了本次桌面联动请求' };
+    }
+  }
+  return handoffToDesktopWindow(windowKeyword, text);
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1520,
+    height: 940,
+    minWidth: 1120,
+    minHeight: 700,
+    show: false,
+    backgroundColor: '#f4f6fb',
+    title: 'AIHUB — 多号 AI 隔离与主控协同工作台',
+    icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
+    autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#00000000',
+      symbolColor: '#64748b',
+      height: 42,
+    },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true,
+    },
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  // Route normal target="_blank" / window.open() links into an in-cell subpage overlay so the original feed stays intact!
+  mainWindow.webContents.on('did-attach-webview', (_ev, webContents) => {
+    webContents.setWindowOpenHandler(({ url }) => {
+      if (!url || !/^https?:\/\//i.test(url)) return { action: 'deny' };
+      const isOAuth = /accounts\.google\.com|appleid\.apple\.com|facebook\.com\/.*oauth|login\.microsoftonline\.com|github\.com\/login\/oauth|oauth2|\/oauth\/|\/sso\//i.test(url);
+      if (isOAuth) return { action: 'allow' };
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('webview:open-subpage', { webContentsId: webContents.id, url });
+        } else {
+          webContents.loadURL(url);
+        }
+      } catch {}
+      return { action: 'deny' };
+    });
+  });
+
+  // Ensure every attached webview inherits its account's fingerprint UA & WebRTC IP leak policy
+  app.on('web-contents-created', (_ev, contents) => {
+    if (contents.getType() === 'webview') {
+      try {
+        const acct = (store && store.data && store.data.accounts || []).find(
+          (a) => session.fromPartition(`persist:${a.id}`) === contents.session
+        );
+        const fp = acct ? ensureFingerprint(acct) : null;
+        if (fp && fp.enabled !== false) {
+          if (fp.userAgent) contents.setUserAgent(fp.userAgent);
+          if (fp.webrtcBlock !== false && typeof contents.setWebRTCIPHandlingPolicy === 'function') {
+            contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+          }
+        } else {
+          contents.setUserAgent(getCleanChromeUA());
+        }
+      } catch {
+        contents.setUserAgent(getCleanChromeUA());
+      }
+
+      // Route normal target="_blank" / window.open() links into an in-cell subpage overlay
+      contents.setWindowOpenHandler(({ url }) => {
+        if (!url || !/^https?:\/\//i.test(url)) return { action: 'deny' };
+        const isOAuth = /accounts\.google\.com|appleid\.apple\.com|facebook\.com\/.*oauth|login\.microsoftonline\.com|github\.com\/login\/oauth|oauth2|\/oauth\/|\/sso\//i.test(url);
+        if (isOAuth) return { action: 'allow' };
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('webview:open-subpage', { webContentsId: contents.id, url });
+          } else {
+            contents.loadURL(url);
+          }
+        } catch {}
+        return { action: 'deny' };
+      });
+
+      // Native right-click context menu for images, videos, links & text in all webviews
+      contents.on('context-menu', (_ce, params) => {
+        const template = [];
+        if (params.mediaType === 'image' && params.srcURL) {
+          template.push(
+            { label: '💾 保存图片并打开文件夹', click: () => saveMediaToDownloadsAndReveal(contents.session, params.srcURL, 'aihub_img').catch(() => contents.downloadURL(params.srcURL)) },
+            { label: '📋 复制图片', click: () => contents.copyImageAt(params.x, params.y) },
+            { label: '🔗 复制图片链接', click: () => clipboard.writeText(params.srcURL) },
+            { label: '🌐 在默认浏览器打开图片', click: () => shell.openExternal(params.srcURL) },
+            { type: 'separator' }
+          );
+        } else if (params.mediaType === 'video' && params.srcURL) {
+          template.push(
+            { label: '💾 保存视频并打开文件夹', click: () => saveMediaToDownloadsAndReveal(contents.session, params.srcURL, 'aihub_video').catch(() => contents.downloadURL(params.srcURL)) },
+            { label: '🔗 复制视频链接', click: () => clipboard.writeText(params.srcURL) },
+            { label: '🌐 在默认浏览器打开视频', click: () => shell.openExternal(params.srcURL) },
+            { type: 'separator' }
+          );
+        }
+        if (params.linkURL) {
+          template.push(
+            { label: '🔗 复制链接地址', click: () => clipboard.writeText(params.linkURL) },
+            { label: '🌐 在默认浏览器打开链接', click: () => shell.openExternal(params.linkURL) },
+            { type: 'separator' }
+          );
+        }
+        if (params.selectionText) {
+          template.push({ label: '复制文字', role: 'copy' });
+        }
+        if (params.isEditable) {
+          template.push(
+            { label: '剪切', role: 'cut' },
+            { label: '复制', role: 'copy' },
+            { label: '粘贴', role: 'paste' },
+            { label: '全选', role: 'selectAll' }
+          );
+        } else if (!template.length) {
+          template.push(
+            { label: '↻ 刷新页面', click: () => contents.reload() },
+            { label: '全选', role: 'selectAll' }
+          );
+        }
+        try {
+          Menu.buildFromTemplate(template).popup({ window: mainWindow });
+        } catch {}
+      });
+    }
+  });
+}
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
+app.on('login', (event, webContents, _details, authInfo, callback) => {
+  if (!authInfo.isProxy) return;
+  try {
+    const sess = webContents.session;
+    for (const [part, creds] of proxyAuthMap.entries()) {
+      if (session.fromPartition(part) === sess) {
+        event.preventDefault();
+        callback(creds.username, creds.password);
+        return;
+      }
+    }
+  } catch {}
+});
+
+app.whenReady().then(async () => {
+  if (!gotTheLock) return;
+  app.userAgentFallback = getCleanChromeUA();
+  store = new ConfigStore(app.getPath('userData'));
+
+  for (const acct of store.data.accounts) {
+    await applyProxyForAccount(acct);
+  }
+
+  createWindow();
+
+  mcpServer = new LocalMcpServer({
+    store,
+    handlers: {
+      listAccounts: (platform) => {
+        const list = store.data.accounts.filter((a) => !platform || a.platform === platform);
+        return {
+          count: list.length,
+          accounts: list.map((a) => ({
+            id: a.id,
+            platform: a.platform,
+            name: a.name,
+            url: a.url,
+            isMaster: a.isMaster,
+            hasProxy: Boolean(a.proxy),
+            proxy: a.proxy ? '(configured)' : 'system',
+            lastIp: a.lastIp,
+            quotaStatus: a.quotaStatus,
+            note: a.note,
+          })),
+        };
+      },
+      getAllStatus: async (platform) => {
+        return invokeRendererCommand('mcp:get-all-status', { platform });
+      },
+      readLatestReply: async (accountId) => {
+        if (!store.getAccount(accountId)) throw new Error(`Account not found: ${accountId}`);
+        return invokeRendererCommand('mcp:read-latest-reply', { accountId });
+      },
+      switchAccount: async (accountId) => {
+        const acct = store.getAccount(accountId);
+        if (!acct) throw new Error(`Account not found: ${accountId}`);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.focus();
+        }
+        return invokeRendererCommand('mcp:switch-account', { accountId });
+      },
+      sendPrompt: async (accountId, text, autoSubmit) => {
+        const acct = store.getAccount(accountId);
+        if (!acct) throw new Error(`Account not found: ${accountId}`);
+        const effectiveAuto = Boolean(autoSubmit && store.data.security.allowAutoSubmitFromMcp);
+        return invokeRendererCommand('mcp:send-prompt', {
+          accountId,
+          text: String(text || ''),
+          autoSubmit: effectiveAuto,
+        });
+      },
+      broadcastPrompt: async (accountIds, text, autoSubmit) => {
+        const effectiveAuto = Boolean(autoSubmit && store.data.security.allowAutoSubmitFromMcp);
+        const results = [];
+        for (const id of accountIds) {
+          if (!store.getAccount(id)) {
+            results.push({ accountId: id, ok: false, error: 'Account not found' });
+            continue;
+          }
+          const r = await invokeRendererCommand('mcp:send-prompt', {
+            accountId: id,
+            text: String(text || ''),
+            autoSubmit: effectiveAuto,
+          });
+          results.push({ accountId: id, ...r });
+        }
+        return { results };
+      },
+      probeAllIps: (platform) => probeAllIps(platform),
+      getTaskLedger: (filter) => {
+        const tasks = store.listTasks(filter || {});
+        return { count: tasks.length, tasks };
+      },
+      upsertTaskLedger: (args) => {
+        if (args.id) {
+          const task = store.updateTask(args.id, args);
+          const conflicts = store.findDuplicateTasks(task.topic, task.id);
+          return { ok: true, updated: true, task, conflicts };
+        }
+        const { task, conflicts } = store.addTask(args);
+        return { ok: true, created: true, task, conflicts };
+      },
+      getVideoPatrol: async () => {
+        return invokeRendererCommand('mcp:get-video-patrol', {});
+      },
+      syncAwarenessToMuses: async (accountIds, autoSubmit) => {
+        const effectiveAuto = Boolean(autoSubmit && store.data.security.allowAutoSubmitFromMcp);
+        return invokeRendererCommand('mcp:sync-awareness', {
+          accountIds: Array.isArray(accountIds) ? accountIds : [],
+          autoSubmit: effectiveAuto,
+        });
+      },
+      desktopHandoff: (windowKeyword, text, fromMcp) => handleDesktopHandoff(windowKeyword, text, fromMcp),
+    },
+  });
+
+  if (store.data.mcp.enabled) {
+    await mcpServer.start();
+  }
+
+  // ===== Tier 1 Fingerprint Sync IPC + Tier 2 Independent Chromium Container + Local Skills =====
+  ipcMain.on('fp:get-for-current-webview', (ev) => {
+    try {
+      const sess = ev.sender && ev.sender.session;
+      const acct = (store && store.data && store.data.accounts || []).find(
+        (a) => session.fromPartition(`persist:${a.id}`) === sess
+      );
+      ev.returnValue = acct ? ensureFingerprint(acct) : null;
+    } catch {
+      ev.returnValue = null;
+    }
+  });
+
+  function findChromiumExecutable() {
+    const candidates = [
+      process.env.AIHUB_CHROME_PATH,
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+    ].filter(Boolean);
+    return candidates.find((p) => fs.existsSync(p)) || '';
+  }
+
+  function listLocalSkills() {
+    const roots = [
+      path.join(os.homedir(), '.gemini', 'config', 'skills'),
+      path.join(os.homedir(), '.gemini', 'skills'),
+      path.join(os.homedir(), '.agents', 'skills'),
+    ];
+    const seen = new Map();
+    for (const root of roots) {
+      if (!fs.existsSync(root)) continue;
+      let entries = [];
+      try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+      for (const ent of entries) {
+        if (!ent.isDirectory() || seen.has(ent.name)) continue;
+        const skillFile = path.join(root, ent.name, 'SKILL.md');
+        if (!fs.existsSync(skillFile)) continue;
+        let desc = '';
+        try {
+          const head = fs.readFileSync(skillFile, 'utf-8').slice(0, 1200);
+          const m = head.match(/description:\s*["']?([^\r\n"']+)/i);
+          if (m) desc = m[1].trim();
+        } catch {}
+        seen.set(ent.name, { name: ent.name, description: desc, dir: path.join(root, ent.name), skillFile });
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // ===== IPC Handlers =====
+  ipcMain.handle('state:get', () => ({
+    ...store.getAll(),
+    userDataPath: app.getPath('userData'),
+    fpPreloadUrl: pathToFileURL(path.join(__dirname, 'fingerprintPreload.js')).href,
+    mcpRunning: Boolean(mcpServer && mcpServer.server),
+  }));
+
+  ipcMain.handle('account:regenerate-fp', async (_ev, { id, overrides }) => {
+    const acct = store.regenerateFingerprint(id, overrides || {});
+    await applyProxyForAccount(acct, { forceReconnect: true });
+    return acct;
+  });
+
+  ipcMain.handle('account:launch-container', async (_ev, id) => {
+    const acct = store.getAccount(id);
+    if (!acct) return { ok: false, error: '账号不存在' };
+    const exe = findChromiumExecutable();
+    if (!exe) return { ok: false, error: '未在本机找到 Chrome / Edge / Brave 可执行文件' };
+    const fp = ensureFingerprint(acct);
+    const profileDir = path.join(app.getPath('userData'), 'IsolatedProfiles', acct.id);
+    fs.mkdirSync(profileDir, { recursive: true });
+    const args = [
+      `--user-data-dir=${profileDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-blink-features=AutomationControlled',
+    ];
+    const parsedProxy = parseProxyInput(acct.proxy);
+    if (parsedProxy.mode === 'fixed_servers' && parsedProxy.proxyRules) {
+      args.push(`--proxy-server=${parsedProxy.proxyRules}`);
+    } else if (parsedProxy.mode === 'direct') {
+      args.push('--no-proxy-server');
+    }
+    if (fp && fp.enabled !== false) {
+      if (fp.userAgent) args.push(`--user-agent=${fp.userAgent}`);
+      if (Array.isArray(fp.languages) && fp.languages[0]) args.push(`--lang=${fp.languages[0]}`);
+      if (fp.webrtcBlock !== false) args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+      if (fp.screenWidth && fp.screenHeight) args.push(`--window-size=${Math.min(1440, fp.screenWidth)},${Math.min(900, fp.screenHeight)}`);
+    }
+    args.push(acct.url || 'https://muse.ai');
+    try {
+      const child = spawn(exe, args, { detached: true, stdio: 'ignore' });
+      child.unref();
+      return { ok: true, browser: path.basename(exe), profileDir };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('platform:add-custom', async (_ev, payload) => {
+    const res = store.addCustomPlatform(payload || {});
+    if (res.account) await applyProxyForAccount(res.account);
+    return res;
+  });
+  ipcMain.handle('platform:delete-custom', (_ev, id) => ({ ok: store.deleteCustomPlatform(id) }));
+
+  // ===== Proxy Pool IPCs =====
+  ipcMain.handle('proxypool:list', () => store.listProxyPools());
+  ipcMain.handle('proxypool:save', (_ev, pool) => store.saveProxyPool(pool || {}));
+  ipcMain.handle('proxypool:delete', (_ev, id) => ({ ok: store.deleteProxyPool(id) }));
+  ipcMain.handle('proxypool:fetch-sub', async (_ev, url) => {
+    try {
+      const nodes = await fetchSubscription(String(url || '').trim());
+      return { ok: true, count: nodes.length, nodes };
+    } catch (err) {
+      return { ok: false, error: err.message, nodes: [] };
+    }
+  });
+  ipcMain.handle('proxypool:parse-manual', (_ev, rawText) => {
+    const nodes = parseSubscriptionText(rawText || '');
+    return { ok: true, count: nodes.length, nodes };
+  });
+  ipcMain.handle('proxypool:test-nodes', async (_ev, nodes) => {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const out = [];
+    for (let i = 0; i < list.length; i += 6) {
+      const batch = list.slice(i, i + 6);
+      const res = await Promise.all(batch.map(async (n) => ({
+        id: n.id,
+        latencyMs: await tcpPing(n.server, n.port, 2800),
+      })));
+      out.push(...res);
+    }
+    return { ok: true, results: out };
+  });
+  ipcMain.handle('proxypool:assign-accounts', async (_ev, { poolId, accountIds, mode = 'random', alignTz = true, allowedNodeIds = null, stickyRegion = true }) => {
+    const pool = store.listProxyPools().find((p) => p.id === poolId);
+    if (!pool) return { ok: false, error: '代理池不存在' };
+    const basePort = Number(pool.basePort) || 43001;
+    const rawAll = [
+      ...(pool.manualNodes || []).filter((n) => n.enabled !== false),
+      ...(pool.subNodes || []).filter((n) => n.enabled !== false),
+    ].map((n, idx) => ({
+      ...n,
+      resolvedProxy: n.directProxy || `http://127.0.0.1:${basePort + idx}`,
+    }));
+    if (!rawAll.length) return { ok: false, error: '当前代理池没有勾选任何可用节点' };
+    const allowedSet = Array.isArray(allowedNodeIds) && allowedNodeIds.length ? new Set(allowedNodeIds) : null;
+    let usable = allowedSet ? rawAll.filter((n) => allowedSet.has(n.id)) : rawAll;
+    if (!usable.length) return { ok: false, error: '所选地区下没有勾选任何可用节点' };
+    const onlineUsable = usable.filter((n) => n.latencyMs !== -1);
+    const poolForPick = onlineUsable.length ? onlineUsable : usable;
+
+    const inferNodeReg = (nodeOrText) => {
+      const s = typeof nodeOrText === 'string' ? nodeOrText : `${nodeOrText?.name || ''} ${nodeOrText?.regionTz || ''}`;
+      if (/香港|hong\s*kong|\bhk\b/i.test(s)) return 'HK';
+      if (/台湾|台灣|taiwan|\btw\b/i.test(s)) return 'TW';
+      if (/日本|东京|大阪|japan|tokyo|\bjp\b/i.test(s)) return 'JP';
+      if (/美国|美西|美东|usa|los_angeles|new_york|\bus\b/i.test(s)) return 'US';
+      if (/新加坡|singapore|\bsg\b/i.test(s)) return 'SG';
+      if (/韩国|首尔|korea|\bkr\b/i.test(s)) return 'KR';
+      if (/英国|伦敦|london|\buk\b|\bgb\b/i.test(s)) return 'GB';
+      if (/马来西亚|马来|malaysia|\bmy\b/i.test(s)) return 'MY';
+      if (/越南|vietnam|\bvn\b/i.test(s)) return 'VN';
+      if (/印度|india|\bin\b/i.test(s)) return 'IN';
+      if (/德国|germany|\bde\b/i.test(s)) return 'DE';
+      if (/泰国|thailand|\bth\b/i.test(s)) return 'TH';
+      return '';
+    };
+
+    const targets = (Array.isArray(accountIds) ? accountIds : []).map((id) => store.getAccount(id)).filter(Boolean);
+    if (!targets.length) return { ok: false, error: '请先选择要分配的目标账号' };
+    const shuffled = mode === 'random' ? [...poolForPick].sort(() => Math.random() - 0.5) : [...poolForPick];
+    const assigned = [];
+    let kept = 0;
+    let sameRegSwitched = 0;
+    let pickIdx = 0;
+
+    for (let i = 0; i < targets.length; i++) {
+      const acct = targets[i];
+      let node = null;
+      if (stickyRegion && acct.proxy) {
+        // 1) Keep original IP if it is still in the active candidate pool and online
+        const existing = poolForPick.find((n) => n.resolvedProxy === acct.proxy && n.latencyMs !== -1);
+        if (existing) {
+          node = existing;
+          kept++;
+        } else {
+          // 2) Original IP offline or removed -> prefer another online node in the SAME region (e.g. 香港家宽1 -> 香港家宽2)
+          const oldNode = rawAll.find((n) => n.resolvedProxy === acct.proxy);
+          const prevReg = inferNodeReg(oldNode || acct.proxyNodeName || acct.lastRegion || acct.fingerprint?.timezone || '');
+          if (prevReg) {
+            const sameRegNodes = shuffled.filter((n) => inferNodeReg(n) === prevReg && n.resolvedProxy !== acct.proxy);
+            if (sameRegNodes.length) {
+              node = sameRegNodes[i % sameRegNodes.length];
+              sameRegSwitched++;
+            }
+          }
+        }
+      }
+      if (!node) {
+        node = shuffled[pickIdx % shuffled.length];
+        pickIdx++;
+      }
+      const patch = { proxy: node.resolvedProxy, proxyPoolId: pool.id, proxyNodeName: node.name || '' };
+      const tzKey = pool.defaultTimezone === 'auto' ? node.regionTz : (pool.defaultTimezone || (alignTz ? node.regionTz : ''));
+      if (tzKey && LOCALE_PRESETS[tzKey]) {
+        const loc = LOCALE_PRESETS[tzKey];
+        patch.fingerprint = { timezone: loc.timezone, tzOffset: loc.tzOffset, languages: loc.languages, acceptLanguage: loc.acceptLanguage };
+      }
+      const updated = store.updateAccount(acct.id, patch);
+      await applyProxyForAccount(updated, { forceReconnect: acct.proxy !== node.resolvedProxy });
+      assigned.push({ id: acct.id, name: acct.name, nodeName: node.name, proxy: node.resolvedProxy, timezone: tzKey || '' });
+    }
+    return { ok: true, count: assigned.length, kept, sameRegSwitched, assigned };
+  });
+
+  ipcMain.handle('muse:fetch-quota-direct', async (_ev, accountId) => {
+    const acct = store.getAccount(accountId);
+    if (!acct) return { ok: false, error: '账号不存在' };
+    await applyProxyForAccount(acct);
+    const sess = session.fromPartition(`persist:${acct.id}`);
+    const res = await fetchMuseQuotaDirect(sess);
+    if (res.ok) {
+      const patch = {};
+      if (res.quotaPct) patch.quotaPct = res.quotaPct;
+      if (res.remainText) patch.quotaRemainText = res.remainText;
+      if (res.resetText) patch.quotaResetText = res.resetText;
+      if (Object.keys(patch).length) store.updateAccount(acct.id, patch);
+    }
+    return res;
+  });
+
+  ipcMain.handle('muse:save-media', async (_ev, { accountId, url, prefix, fallbackDataUrl }) => {
+    const acct = accountId ? store.getAccount(accountId) : null;
+    const sess = acct ? session.fromPartition(`persist:${acct.id}`) : session.defaultSession;
+    return saveMediaToDownloadsAndReveal(sess, url, prefix || (acct ? acct.name : 'aihub_media'), fallbackDataUrl || '');
+  });
+
+  const emitNoiseLine = (accountId) => (line) => {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('muse:noise-event', { accountId, line });
+      }
+    } catch {}
+  };
+
+  ipcMain.handle('muse:noise-history', async (_ev, { accountId, limit = 25 }) => {
+    const acct = store.getAccount(accountId);
+    if (!acct) return { ok: false, error: '账号不存在' };
+    try {
+      await applyProxyForAccount(acct);
+      const sess = session.fromPartition(`persist:${acct.id}`);
+      return await fetchMuseHistoryDirect(acct.id, sess, acct.proxy || '', limit, emitNoiseLine(acct.id));
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('muse:noise-send', async (_ev, { accountId, text }) => {
+    const acct = store.getAccount(accountId);
+    if (!acct) return { ok: false, error: '账号不存在' };
+    try {
+      await applyProxyForAccount(acct);
+      const sess = session.fromPartition(`persist:${acct.id}`);
+      return await sendMusePromptDirect(acct.id, sess, acct.proxy || '', text, emitNoiseLine(acct.id));
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  const popoutWindows = new Map(); // view -> BrowserWindow
+  ipcMain.handle('window:popout-module', (_ev, { view = 'notebook', title = 'AIHUB 独立窗口', x, y, width, height } = {}) => {
+    const key = String(view || 'notebook');
+    const existing = popoutWindows.get(key);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.show();
+      existing.focus();
+      return { ok: true, id: existing.id, reused: true };
+    }
+    const winOpts = {
+      width: Math.max(460, Number(width) || 1080),
+      height: Math.max(340, Number(height) || 740),
+      minWidth: 460,
+      minHeight: 340,
+      title,
+      backgroundColor: '#f4f6fb',
+      icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
+      autoHideMenuBar: true,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#00000000',
+        symbolColor: '#64748b',
+        height: 40,
+      },
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: true,
+      },
+    };
+    if (typeof x === 'number' && Number.isFinite(x)) winOpts.x = Math.round(x);
+    if (typeof y === 'number' && Number.isFinite(y)) winOpts.y = Math.round(y);
+    const win = new BrowserWindow(winOpts);
+    popoutWindows.set(key, win);
+    win.on('closed', () => { if (popoutWindows.get(key) === win) popoutWindows.delete(key); });
+    win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
+      query: { popout: String(view || 'notebook') },
+    });
+    return { ok: true, id: win.id };
+  });
+
+  ipcMain.handle('skills:list-local', () => listLocalSkills());
+  ipcMain.handle('skills:read-local', (_ev, skillFiles) => {
+    const out = [];
+    for (const f of (Array.isArray(skillFiles) ? skillFiles : [])) {
+      try {
+        if (fs.existsSync(f)) {
+          out.push({ path: f, name: path.basename(path.dirname(f)), content: fs.readFileSync(f, 'utf-8').slice(0, 8000) });
+        }
+      } catch {}
+    }
+    return out;
+  });
+  ipcMain.handle('skills:open-dir', () => {
+    const dir = path.join(os.homedir(), '.gemini', 'config', 'skills');
+    if (fs.existsSync(dir)) shell.openPath(dir);
+    return { ok: true, dir };
+  });
+
+  ipcMain.handle('account:add', async (_ev, payload) => {
+    const acct = store.addAccount(payload);
+    await applyProxyForAccount(acct);
+    return acct;
+  });
+
+  ipcMain.handle('account:batch-add', async (_ev, items) => {
+    const res = store.batchAddAccounts(Array.isArray(items) ? items : []);
+    for (const acct of res.accounts) {
+      await applyProxyForAccount(acct);
+    }
+    return res;
+  });
+
+  ipcMain.handle('account:update', async (_ev, { id, patch }) => {
+    const acct = store.updateAccount(id, patch);
+    if (patch.proxy !== undefined || patch.fingerprint !== undefined) {
+      await applyProxyForAccount(acct);
+    }
+    return acct;
+  });
+
+  ipcMain.handle('account:delete', async (_ev, id) => {
+    const ok = store.deleteAccount(id);
+    if (ok) {
+      try {
+        const sess = session.fromPartition(`persist:${id}`);
+        await sess.clearStorageData();
+        await sess.clearCache();
+      } catch {}
+    }
+    return { ok };
+  });
+
+  ipcMain.handle('account:clear-data', async (_ev, id) => {
+    const sess = session.fromPartition(`persist:${id}`);
+    await sess.clearStorageData();
+    await sess.clearCache();
+    return { ok: true };
+  });
+
+  ipcMain.handle('account:import-cookies', async (_ev, { id, rawCookies }) => {
+    const acct = store.getAccount(id);
+    if (!acct) throw new Error('账号不存在');
+    const targetUrl = acct.url || 'https://muse.ai';
+    const cookies = parseRawCookies(rawCookies, targetUrl);
+    const sess = session.fromPartition(`persist:${id}`);
+    let imported = 0;
+    const errors = [];
+    for (const c of cookies) {
+      try {
+        const cleanHost = (c.domain || '').replace(/^\./, '') || new URL(targetUrl).hostname;
+        const details = {
+          url: `https://${cleanHost}${c.path || '/'}`,
+          name: c.name,
+          value: c.value,
+          domain: c.domain || undefined,
+          path: c.path || '/',
+          secure: c.secure !== false,
+          httpOnly: Boolean(c.httpOnly),
+        };
+        if (c.expirationDate && c.expirationDate > Date.now() / 1000) {
+          details.expirationDate = c.expirationDate;
+        }
+        await sess.cookies.set(details);
+        imported++;
+      } catch (err) {
+        errors.push(`${c.name}: ${err.message}`);
+      }
+    }
+    await sess.cookies.flushStore();
+    return { ok: imported > 0, imported, total: cookies.length, errors };
+  });
+
+  ipcMain.handle('account:export-cookies', async (_ev, id) => {
+    const acct = store.getAccount(id);
+    if (!acct) throw new Error('账号不存在');
+    const host = new URL(acct.url || 'https://muse.ai').hostname.replace(/^www\./, '');
+    const sess = session.fromPartition(`persist:${id}`);
+    const all = await sess.cookies.get({});
+    const matched = all.filter((c) => (c.domain || '').includes(host));
+    const header = matched.map((c) => `${c.name}=${c.value}`).join('; ');
+    return { ok: true, count: matched.length, header, json: JSON.stringify(matched, null, 2) };
+  });
+
+  ipcMain.handle('templates:list', () => store.listTemplates());
+  ipcMain.handle('templates:save', (_ev, payload) => store.saveTemplate(payload));
+  ipcMain.handle('templates:delete', (_ev, id) => ({ ok: store.deleteTemplate(id) }));
+
+  ipcMain.handle('account:probe-ip', async (_ev, id) => {
+    const acct = store.getAccount(id);
+    if (!acct) return { ok: false, error: '账号不存在' };
+    await applyProxyForAccount(acct);
+    return probeExitIp(acct);
+  });
+
+  ipcMain.handle('account:probe-all-ips', (_ev, platform) => probeAllIps(platform));
+
+  function fetchGeoIp(ip) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let body = '';
+      let req;
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(val);
+      };
+      const timer = setTimeout(() => {
+        try { req?.abort(); } catch {}
+        finish(reject, new Error('Geo-IP 查询超时（6s）'));
+      }, 6000);
+      try {
+        req = net.request({
+          method: 'GET',
+          url: `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,countryCode,timezone,city,query`,
+        });
+        req.on('response', (res) => {
+          res.on('data', (chunk) => { body += chunk.toString('utf-8'); });
+          res.on('error', (err) => finish(reject, err));
+          res.on('end', () => {
+            try {
+              finish(resolve, JSON.parse(body));
+            } catch (err) {
+              finish(reject, new Error(`Geo-IP 解析失败: ${err.message}`));
+            }
+          });
+        });
+        req.on('error', (err) => finish(reject, new Error(`Geo-IP 网络错误: ${err.message}`)));
+        req.end();
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
+  ipcMain.handle('account:sync-locale-from-ip', async (_ev, id) => {
+    const acct = store.getAccount(id);
+    if (!acct) return { ok: false, error: '账号不存在' };
+    try {
+      await applyProxyForAccount(acct);
+      const probe = await probeExitIp(acct);
+      const ip = (probe && probe.ok && probe.ip) ? probe.ip : (acct.lastIp || '');
+      if (!ip) return { ok: false, error: (probe && probe.error) || '无法获取出口 IP' };
+
+      const geo = await fetchGeoIp(ip);
+      if (!geo || geo.status !== 'success') {
+        return { ok: false, ip, error: 'Geo-IP 接口未返回有效地理位置' };
+      }
+
+      let loc = null;
+      if (geo.timezone && LOCALE_PRESETS[geo.timezone]) {
+        loc = LOCALE_PRESETS[geo.timezone];
+      } else {
+        const cc = String(geo.countryCode || '').toUpperCase();
+        if (cc === 'CN') loc = LOCALE_PRESETS['Asia/Shanghai'];
+        else if (cc === 'JP') loc = LOCALE_PRESETS['Asia/Tokyo'];
+        else if (cc === 'GB') loc = LOCALE_PRESETS['Europe/London'];
+        else if (cc === 'SG') loc = LOCALE_PRESETS['Asia/Singapore'];
+        else if (cc === 'US') {
+          loc = /New_York|Detroit|Indiana|Eastern|Chicago|Toronto/i.test(geo.timezone || '')
+            ? LOCALE_PRESETS['America/New_York']
+            : LOCALE_PRESETS['America/Los_Angeles'];
+        } else {
+          loc = {
+            timezone: geo.timezone || 'UTC',
+            tzOffset: 0,
+            languages: ['en-US', 'en'],
+            acceptLanguage: 'en-US,en;q=0.9',
+          };
+        }
+      }
+
+      const updated = store.updateAccount(id, {
+        lastIp: ip,
+        fingerprint: {
+          timezone: loc.timezone,
+          tzOffset: loc.tzOffset,
+          languages: loc.languages,
+          acceptLanguage: loc.acceptLanguage,
+        },
+      });
+      await applyProxyForAccount(updated, { forceReconnect: true });
+      return {
+        ok: true,
+        ip,
+        countryCode: geo.countryCode || '',
+        city: geo.city || '',
+        timezone: loc.timezone,
+        languages: loc.languages,
+      };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('backup:export', async (_ev, payload = {}) => {
+    try {
+      const { password = '', clientExtras = {} } = payload || {};
+      const rawPayload = {
+        schema: 'aihub-backup-v1',
+        exportedAt: new Date().toISOString(),
+        storeData: store.data,
+        clientExtras,
+      };
+      const pwd = String(password || '');
+      let fileContent;
+      if (pwd) {
+        const salt = crypto.randomBytes(16);
+        const key = crypto.scryptSync(pwd, salt, 32);
+        const iv = crypto.randomBytes(12);
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+        const enc = Buffer.concat([cipher.update(JSON.stringify(rawPayload), 'utf-8'), cipher.final()]);
+        const tag = cipher.getAuthTag();
+        fileContent = JSON.stringify({
+          encrypted: true,
+          alg: 'aes-256-gcm',
+          salt: salt.toString('base64'),
+          iv: iv.toString('base64'),
+          tag: tag.toString('base64'),
+          data: enc.toString('base64'),
+        }, null, 2);
+      } else {
+        fileContent = JSON.stringify(rawPayload, null, 2);
+      }
+
+      const res = await dialog.showSaveDialog(mainWindow, {
+        title: '导出 AIHUB 全局备份',
+        defaultPath: 'aihub-backup.json',
+        filters: [{ name: 'AIHUB Backup', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+      fs.writeFileSync(res.filePath, fileContent, 'utf-8');
+      return { ok: true, filePath: res.filePath, encrypted: Boolean(pwd) };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('backup:import', async (_ev, payload = {}) => {
+    try {
+      const { password = '' } = payload || {};
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: '导入 AIHUB 全局备份',
+        filters: [{ name: 'AIHUB Backup', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled || !res.filePaths || !res.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+
+      const rawText = fs.readFileSync(res.filePaths[0], 'utf-8');
+      const raw = JSON.parse(rawText);
+      let parsed = raw;
+
+      if (raw && raw.encrypted) {
+        const pwd = String(password || '');
+        if (!pwd) {
+          return { ok: false, needPassword: true, error: '该备份已加密，请先输入解密密码' };
+        }
+        try {
+          const salt = Buffer.from(raw.salt, 'base64');
+          const iv = Buffer.from(raw.iv, 'base64');
+          const tag = Buffer.from(raw.tag, 'base64');
+          const encData = Buffer.from(raw.data, 'base64');
+          const key = crypto.scryptSync(pwd, salt, 32);
+          const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+          decipher.setAuthTag(tag);
+          const dec = Buffer.concat([decipher.update(encData), decipher.final()]).toString('utf-8');
+          parsed = JSON.parse(dec);
+        } catch {
+          return { ok: false, needPassword: true, error: '该备份已加密，解密密码错误或文件已损坏' };
+        }
+      }
+
+      if (!parsed || !parsed.storeData || !Array.isArray(parsed.storeData.accounts)) {
+        return { ok: false, error: '备份文件格式无效（缺少 storeData.accounts）' };
+      }
+
+      store.data = {
+        ...store.data,
+        ...parsed.storeData,
+      };
+      for (const a of store.data.accounts) {
+        ensureFingerprint(a);
+      }
+      store._save();
+
+      for (const a of store.data.accounts) {
+        try {
+          await applyProxyForAccount(a, { forceReconnect: true });
+        } catch {}
+      }
+
+      return {
+        ok: true,
+        clientExtras: parsed.clientExtras || {},
+        accountCount: store.data.accounts.length,
+      };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('translate:text', async (_ev, { text, targetLang = 'zh-CN' } = {}) => {
+    try {
+      const q = String(text || '').trim();
+      if (!q) return { ok: false, error: '内容为空' };
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(q)}`;
+      const res = await fetch(url);
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json();
+      const translated = Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || '').join('') : '';
+      return { ok: true, translated };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('ai:chat', async (_ev, { baseUrl, apiKey, model, messages } = {}) => {
+    try {
+      const cleanBase = String(baseUrl || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
+      const url = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${String(apiKey).trim()}` } : {}),
+        },
+        body: JSON.stringify({
+          model: String(model || 'deepseek-chat').trim(),
+          messages: Array.isArray(messages) ? messages : [],
+          temperature: 0.4,
+        }),
+      });
+      const text = await res.text();
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}: ${text.slice(0, 200)}` };
+      const data = JSON.parse(text);
+      return { ok: true, reply: data?.choices?.[0]?.message?.content || '' };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('notify:desktop', (_ev, payload = {}) => {
+    const { title, body, silent = false } = payload || {};
+    if (Notification.isSupported()) {
+      new Notification({
+        title: title || 'AIHUB 提醒',
+        body: body || '',
+        silent: Boolean(silent),
+      }).show();
+      return { ok: true };
+    }
+    return { ok: false, error: '当前系统不支持原生桌面通知' };
+  });
+
+  // Shared cross-Muse task ledger IPC
+  ipcMain.handle('tasks:list', (_ev, filter) => store.listTasks(filter || {}));
+  ipcMain.handle('tasks:check-dup', (_ev, { topic, excludeId }) => store.findDuplicateTasks(topic, excludeId || ''));
+  ipcMain.handle('tasks:add', (_ev, payload) => store.addTask(payload));
+  ipcMain.handle('tasks:update', (_ev, { id, patch }) => store.updateTask(id, patch));
+  ipcMain.handle('tasks:delete', (_ev, id) => ({ ok: store.deleteTask(id) }));
+
+  ipcMain.handle('desktop:list-windows', () => listVisibleWindows());
+  ipcMain.handle('desktop:handoff', (_ev, { keyword, exePath, text }) => {
+    if (exePath) return launchOrFocusDesktopApp({ keyword, exePath, text });
+    return handleDesktopHandoff(keyword, text, false);
+  });
+  ipcMain.handle('desktop:add-target', (_ev, payload) => store.addDesktopTarget(payload));
+  ipcMain.handle('desktop:delete-target', (_ev, id) => ({ ok: store.deleteDesktopTarget(id) }));
+  ipcMain.handle('desktop:pick-exe', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择本地 AI 客户端程序 (.exe)',
+      filters: [{ name: 'Windows 可执行程序', extensions: ['exe', 'lnk'] }],
+      properties: ['openFile'],
+    });
+    return res.canceled || !res.filePaths.length ? '' : res.filePaths[0];
+  });
+
+  ipcMain.handle('security:update', (_ev, patch) => store.updateSecurity(patch));
+  ipcMain.handle('mcp:rotate-token', () => store.rotateMcpToken());
+  ipcMain.handle('clipboard:write', (_ev, text) => {
+    clipboard.writeText(String(text || ''));
+    return { ok: true };
+  });
+  ipcMain.handle('shell:open-data-dir', () => {
+    shell.openPath(app.getPath('userData'));
+    return { ok: true };
+  });
+
+  function safeCopyRecursive(src, dst) {
+    try {
+      const st = fs.statSync(src);
+      if (st.isDirectory()) {
+        fs.mkdirSync(dst, { recursive: true });
+        for (const name of fs.readdirSync(src)) {
+          if (/^(Cache|Code Cache|GPUCache|GrShaderCache|DawnCache|ShaderCache|Crashpad)$/i.test(name)) continue;
+          safeCopyRecursive(path.join(src, name), path.join(dst, name));
+        }
+      } else {
+        fs.copyFileSync(src, dst);
+      }
+    } catch {
+      // Skip locked Chromium files gracefully
+    }
+  }
+
+  ipcMain.handle('shell:change-data-dir', async () => {
+    const curDir = app.getPath('userData');
+    const pick = await dialog.showOpenDialog(mainWindow, {
+      title: '选择新的数据存储目录（支持 D 盘 / E 盘等任意路径）',
+      defaultPath: curDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (pick.canceled || !pick.filePaths.length) return { ok: false, canceled: true };
+    const newDir = path.resolve(pick.filePaths[0]);
+    if (newDir.toLowerCase() === path.resolve(curDir).toLowerCase()) {
+      return { ok: false, error: '所选目录与当前数据目录相同' };
+    }
+    const choice = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: '更改数据目录',
+      message: `即将把 AIHUB 数据目录切换为：\n${newDir}`,
+      detail: '是否同时把现有账号配置、登录分区（Partitions）与独立容器复制到新目录？切换后软件将自动重启生效。',
+      buttons: ['迁移现有数据并重启（推荐）', '仅切换空目录并重启', '取消'],
+      defaultId: 0,
+      cancelId: 2,
+    });
+    if (choice.response === 2) return { ok: false, canceled: true };
+    try {
+      fs.mkdirSync(newDir, { recursive: true });
+      if (choice.response === 0) {
+        if (store) store._save();
+        for (const item of ['aihub.db', 'aihub.db-wal', 'aihub.db-shm', 'backups', 'musehub-config.json', 'Partitions', 'IsolatedProfiles']) {
+          const s = path.join(curDir, item);
+          if (fs.existsSync(s)) safeCopyRecursive(s, path.join(newDir, item));
+        }
+      }
+      fs.writeFileSync(BOOTSTRAP_PATH_FILE, JSON.stringify({ customDataDir: newDir, updatedAt: new Date().toISOString() }, null, 2), 'utf-8');
+      setTimeout(() => {
+        app.relaunch();
+        app.exit(0);
+      }, 350);
+      return { ok: true, newDir, migrated: choice.response === 0 };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('shell:reset-data-dir', async () => {
+    try {
+      if (fs.existsSync(BOOTSTRAP_PATH_FILE)) fs.unlinkSync(BOOTSTRAP_PATH_FILE);
+      setTimeout(() => {
+        app.relaunch();
+        app.exit(0);
+      }, 350);
+      return { ok: true, newDir: DEFAULT_USER_DATA_DIR };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  // ===== SQLite Local Database IPC =====
+  ipcMain.handle('db:stats', () => {
+    try {
+      return store.getDbStats();
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('db:backup', async (_ev, payload = {}) => {
+    try {
+      const quick = Boolean(payload && payload.quick);
+      let targetPath = '';
+      if (!quick) {
+        const backupsDir = path.join(app.getPath('userData'), 'backups');
+        fs.mkdirSync(backupsDir, { recursive: true });
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        const pick = await dialog.showSaveDialog(mainWindow, {
+          title: '备份 AIHUB 本地数据库 (SQLite + JSON 双保险)',
+          defaultPath: path.join(backupsDir, `aihub-backup-${stamp}.db`),
+          filters: [
+            { name: 'SQLite Database', extensions: ['db'] },
+            { name: 'JSON Snapshot', extensions: ['json'] },
+          ],
+        });
+        if (pick.canceled || !pick.filePath) return { ok: false, canceled: true };
+        targetPath = pick.filePath;
+      }
+      const res = store.backupDatabase(targetPath);
+      if (res && res.ok && res.dbBackupPath) {
+        try { shell.showItemInFolder(res.dbBackupPath); } catch {}
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('db:restore', async () => {
+    try {
+      const backupsDir = path.join(app.getPath('userData'), 'backups');
+      const pick = await dialog.showOpenDialog(mainWindow, {
+        title: '选择要恢复的 AIHUB 备份文件 (.db 或 .json)',
+        defaultPath: fs.existsSync(backupsDir) ? backupsDir : app.getPath('userData'),
+        filters: [
+          { name: 'AIHUB Backup (.db / .json)', extensions: ['db', 'json'] },
+        ],
+        properties: ['openFile'],
+      });
+      if (pick.canceled || !pick.filePaths || !pick.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      const res = store.restoreDatabase(pick.filePaths[0]);
+      if (res && res.ok) {
+        for (const a of store.data.accounts || []) {
+          try { await applyProxyForAccount(a, { forceReconnect: true }); } catch {}
+        }
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('db:save-blob', (_ev, payload = {}) => {
+    try {
+      const { namespace, key, value } = payload || {};
+      return store.saveBlob(namespace, key, value);
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('db:load-blob', (_ev, payload = {}) => {
+    try {
+      const { namespace, key } = payload || {};
+      return store.loadBlob(namespace, key);
+    } catch (err) {
+      return { ok: false, found: false, value: null, error: err.message || String(err) };
+    }
+  });
+
+  // Wire optional auto-updater IPC
+  try {
+    const { initAutoUpdater } = require('./updater');
+    initAutoUpdater(mainWindow, ipcMain);
+  } catch {}
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (mcpServer) mcpServer.stop();
+  if (store && typeof store.close === 'function') store.close();
+  if (process.platform !== 'darwin') app.quit();
+});
