@@ -126,24 +126,41 @@ muse-hub/
 
 ---
 
-## 开发、测试与构建命令
+## 安装与启动
 
-### 环境要求
+### 方式一：直接下载 Windows 安装包（推荐新手 · 零代码）
+
+1. 打开本仓库右侧的 **Releases** 页面，下载最新版的 **`AIHUB Setup x.x.x.exe`**；
+2. 双击安装包，按提示选择安装目录即可使用（无需安装 Node.js 或 Git）。
+
+> **提示**：开源桌面软件未购买商业代码签名证书，Windows 首次打开可能弹出蓝色 SmartScreen 提醒，点击 **「更多信息」→「仍要运行」** 即可。
+
+---
+
+### 方式二：源码运行（支持国内镜像一键安装）
+
+#### 环境要求
 - **OS**：Windows 10 / 11 (x64)
-- **Node.js**：v20+（推荐 v22 LTS）
-- **Electron**：`^35.0.0`
+- **Node.js**：v20+（推荐 v22 LTS，下载地址：https://nodejs.org/zh-cn/ ）
 
-### 1. 安装依赖与本地启动
+#### 1. 最简启动（推荐）
+下载本仓库源码（`git clone` 或点击 `Code → Download ZIP` 解压）后，直接双击根目录的 **`一键安装并启动.bat`**：
+- 自动检测 Node.js 环境；
+- 首次运行自动启用 **国内高速镜像源**（`npmmirror` + Electron 国内镜像）极速安装依赖，避免卡顿超时；
+- 安装完成后自动拉起 AIHUB（后续直接双击 `启动AIHUB.bat` 秒开）。
+
+#### 2. 命令行启动（开发者）
 
 ```powershell
-# 安装依赖
-npm install
+# 国内网络推荐使用 npmmirror 加速（海外网络可直接 npm install）
+$env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
+npm install --registry=https://registry.npmmirror.com
 
-# 启动开发模式（或直接双击 启动AIHUB.bat）
+# 启动开发模式
 npm start
 ```
 
-### 2. 运行自动化回归测试
+### 3. 运行自动化回归测试
 
 ```powershell
 # 运行全量回归测试（含全文件语法检查、IPC 对齐、SQLite 迁移/备份恢复与协议解析单测）
@@ -152,17 +169,19 @@ npm test
 node tests/regression.test.js
 ```
 
-### 3. 打包 Windows 安装包
+### 4. 本地打包 / 云端自动发版
 
 ```powershell
 # 仅打包免安装目录（用于快速本地验证）
 npm run pack:dir
 
-# 构建 NSIS 安装包，输出到 dist-installer/
+# 本地构建 NSIS 安装包，输出到 dist-installer/（或直接双击 一键打包安装包.bat）
 npm run dist:win
-```
 
-也可直接双击项目根目录下的 **`一键打包安装包.bat`**，脚本会自动执行 `npm.cmd run dist:win` 并在构建完成后自动打开 `dist-installer` 目录。
+# 推送版本标签，GitHub Actions 云端自动构建 .exe 并发布到 Releases
+git tag v1.2.0
+git push origin v1.2.0
+```
 
 ---
 
