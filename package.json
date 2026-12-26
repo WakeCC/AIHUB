@@ -2,7 +2,18 @@
   "name": "muse-hub",
   "productName": "AIHUB",
   "version": "1.2.0",
-  "description": "AIHUB — 多账号 AI 隔离、主控协同与防撞车工作台（支持 Muse / GPT / DeepSeek / Gemini / Grok 独立分区、Clash/Tailscale 独立代理、主控防撞车台账与 MCP 双向联动）",
+  "license": "MIT",
+  "description": "AIHUB — Muse 多号管理 + AI 账号社交矩阵工具（独立指纹隔离、Muse 原生加密协议、多号共享技能仓库、10+ 浮窗一键排列、主控防撞车拆单与本地 SQLite 持久化）",
+  "keywords": [
+    "aihub",
+    "muse",
+    "electron",
+    "multi-account",
+    "ai-agent",
+    "fingerprint-browser",
+    "social-matrix",
+    "sqlite"
+  ],
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",

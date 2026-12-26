@@ -1,5 +1,10 @@
 # AIHUB (MuseHub)
 
+[![Electron](https://img.shields.io/badge/Electron-35-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](#环境要求)
+[![License](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
+[![Tests](https://img.shields.io/badge/Regression%20Tests-39%2F39%20Passing-16a34a.svg)](./tests/regression.test.js)
+
 > **Muse 多号管理 + AI 账号社交矩阵工具**（Electron 35 · Windows）
 
 ![AIHUB Overview](./docs/images/hero-overview.png)
@@ -11,9 +16,22 @@ AIHUB 将多账号隔离 AI Agent（Muse / ChatGPT / Claude / DeepSeek / Gemini 
 
 ---
 
+## 功能海报一览
+
+<table>
+  <tr>
+    <td align="center"><img src="./docs/images/features-overview.png" width="280" alt="核心功能全景"/><br/><sub>核心功能全景</sub></td>
+    <td align="center"><img src="./docs/images/floating-matrix.png" width="280" alt="浮窗排列与社交矩阵"/><br/><sub>10+ 浮窗一键排列与社交矩阵</sub></td>
+    <td align="center"><img src="./docs/images/protocol-engine.png" width="280" alt="协议引擎与主控协同"/><br/><sub>Muse 协议直连与主控协同</sub></td>
+  </tr>
+</table>
+
+---
+
 ## 核心特性
 
 - **多账号物理隔离**：每账号独立 `persist:<accountId>` 分区 + 独立代理（Clash / Tailscale / HTTP / SOCKS5）+ 独立浏览器指纹（UA / Canvas / WebGL / Audio / 时区 / WebRTC 防泄漏）+ 独立 Chromium 容器启动。
+- **多号共享技能仓库**：内置本地技能库与批量导入中心，本地已装技能可一键复用调用，未装技能支持批量下发到多个 Muse 账号，告别重复安装配置。
 - **Muse 原生 Noise 协议极速模式**：免渲染重网页即可直连流式对话、拉取历史消息、同步真实头像/额度/重置时间、图片高清灯箱与 `.webp → .png` 一键保存。
 - **10+ 自由浮窗与指纹浏览器式一键排列**：四角缩放手柄、浮窗内子页覆盖层（点击链接不丢首页位置）、AI/社媒智能字号缩放、自适应平铺/自定义行列/级联排列。
 - **主控指挥台与防撞车体系**：`🔗 主控自动总线`、按行一对一拆单自动查重、60 秒后台视频巡检、跨 Muse 共享选题台账、2×3 实时画面墙与 60fps 2D 办公室看板。
@@ -153,3 +171,11 @@ npm run dist:win
 - **默认数据目录**：`%APPDATA%\muse-hub`（含 SQLite 数据库 `aihub.db`、JSON 镜像备份与各账号独立 `Partitions/`）。支持通过 `%APPDATA%\muse-hub-path.json` 指向其他磁盘目录。
 - **凭据安全**：代理认证凭据优先通过 Electron `safeStorage` 系统级加密存储；全局备份支持 AES-256-GCM 密码加密。
 - **本地安全边界**：本地 MCP Server 仅监听 `127.0.0.1` 并强制 Bearer Token 鉴权；桌面 AI 联动仅通过「剪贴板 + 窗口唤起」完成，不执行任何静默 Shell 命令。
+
+---
+
+## 致谢与免责声明
+
+- **致谢**：本项目在交互与协议探索过程中借鉴了「叠号」及 GitHub 开源社区的多项优秀思路，感谢开源生态的启发。
+- **免责声明**：本软件仅供个人学习、多账号效率管理与合规创作使用。请严格遵守各 AI 及社交平台的服务条款与当地法律法规，因违规使用产生的风险由使用者自行承担。
+- **开源协议**：本项目基于 [MIT License](./LICENSE) 开源。
