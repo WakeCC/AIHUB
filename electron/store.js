@@ -104,22 +104,13 @@ function createDefaultConfig() {
     },
     desktopTargets: [
       {
-        id: 'deepseek_harness',
-        name: 'DeepSeek Harness',
-        keyword: 'DeepSeek Harness',
-        exePath: '',
-        note: 'DeepSeek 本地桌面智能体，支持唤起、剪贴板投递与 MCP 双向联动',
-      },
-      {
         id: 'antigravity',
         name: 'Antigravity (反重力)',
         keyword: 'Antigravity',
         exePath: '',
-        note: 'Google Antigravity 桌面端，支持唤起、剪贴板投递与 MCP 双向联动',
+        note: 'Google Antigravity 智能体，可作为 AIHUB 全局主控大脑指挥全部 Muse',
       },
-      { id: 'cursor', name: 'Cursor', keyword: 'Cursor', exePath: '', note: '本地代码编辑器 AI' },
-      { id: 'chatgpt_app', name: 'ChatGPT 桌面版', keyword: 'ChatGPT', exePath: '', note: 'OpenAI 桌面客户端' },
-      { id: 'claude_app', name: 'Claude 桌面版', keyword: 'Claude', exePath: '', note: 'Anthropic 桌面客户端' },
+      { id: 'cursor', name: 'Cursor', keyword: 'Cursor', exePath: '', note: '本地代码智能体，支持设为主控大脑与 MCP 双向联动' },
     ],
     tasks: [],
   };

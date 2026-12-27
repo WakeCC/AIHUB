@@ -64,6 +64,14 @@ contextBridge.exposeInMainWorld('musehub', {
   addDesktopTarget: (payload) => ipcRenderer.invoke('desktop:add-target', payload),
   deleteDesktopTarget: (id) => ipcRenderer.invoke('desktop:delete-target', id),
   pickExeFile: () => ipcRenderer.invoke('desktop:pick-exe'),
+  dockWindowSlot: (payload) => ipcRenderer.invoke('slot:dock-window', payload),
+  undockWindowSlot: (key) => ipcRenderer.invoke('slot:undock-window', { key }),
+  hideAllWindowSlots: () => ipcRenderer.invoke('slot:undock-all'),
+  onSlotHostBoundsChanged: (cb) => {
+    const fn = (_ev, data) => cb(data);
+    ipcRenderer.on('slot:host-bounds-changed', fn);
+    return () => ipcRenderer.removeListener('slot:host-bounds-changed', fn);
+  },
 
   updateSecurity: (patch) => ipcRenderer.invoke('security:update', patch),
   rotateMcpToken: () => ipcRenderer.invoke('mcp:rotate-token'),

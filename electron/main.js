@@ -10,6 +10,8 @@ const { ensureFingerprint, LOCALE_PRESETS } = require('./fingerprint');
 const { fetchSubscription, parseSubscriptionText, tcpPing } = require('./proxyPool');
 const { LocalMcpServer } = require('./mcpServer');
 const { listVisibleWindows, handoffToDesktopWindow, launchOrFocusDesktopApp } = require('./desktopBridge');
+const { WinSlotEmbedder } = require('./winSlotEmbed');
+let slotEmbedder = null;
 const { fetchMuseQuotaDirect, saveMediaToDownloadsAndReveal } = require('./museProtocol');
 const { fetchMuseHistoryDirect, sendMusePromptDirect } = require('./museNoiseClient');
 
@@ -434,6 +436,20 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
+  const emitSlotHostBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send('slot:host-bounds-changed', {
+        bounds: mainWindow.getContentBounds(),
+        minimized: mainWindow.isMinimized(),
+      });
+    } catch {}
+  };
+  mainWindow.on('move', emitSlotHostBounds);
+  mainWindow.on('resize', emitSlotHostBounds);
+  mainWindow.on('minimize', () => { try { slotEmbedder?.hideAllTemporarily(); } catch {} });
+  mainWindow.on('restore', emitSlotHostBounds);
+  mainWindow.on('closed', () => { try { slotEmbedder?.dispose(); } catch {} });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
@@ -1455,6 +1471,26 @@ app.whenReady().then(async () => {
     });
     return res.canceled || !res.filePaths.length ? '' : res.filePaths[0];
   });
+
+  if (!slotEmbedder) slotEmbedder = new WinSlotEmbedder();
+  app.on('before-quit', () => { try { slotEmbedder?.dispose(); } catch {} });
+  ipcMain.handle('slot:dock-window', (_ev, payload = {}) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+    const cb = mainWindow.getContentBounds();
+    return slotEmbedder.dockSlot({
+      key: String(payload.key || 'pane1'),
+      keyword: String(payload.keyword || ''),
+      exePath: String(payload.exePath || ''),
+      x: cb.x + Math.round(Number(payload.relX) || 0),
+      y: cb.y + Math.round(Number(payload.relY) || 0),
+      w: Math.round(Number(payload.w) || 640),
+      h: Math.round(Number(payload.h) || 520),
+      visible: payload.visible !== false && !mainWindow.isMinimized(),
+      focus: Boolean(payload.focus),
+    });
+  });
+  ipcMain.handle('slot:undock-window', (_ev, { key = 'pane1' } = {}) => slotEmbedder.undockSlot(String(key)));
+  ipcMain.handle('slot:undock-all', () => { slotEmbedder.hideAllTemporarily(); return { ok: true }; });
 
   ipcMain.handle('security:update', (_ev, patch) => store.updateSecurity(patch));
   ipcMain.handle('mcp:rotate-token', () => store.rotateMcpToken());

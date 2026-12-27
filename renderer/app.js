@@ -343,14 +343,31 @@ function getDesktopTargetIcon(dt) {
   return `<svg width="30" height="30" viewBox="0 0 24 24" fill="none"><rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#334155"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="800" font-family="system-ui,sans-serif">${ch}</text></svg>`;
 }
 
+const DUPLICATE_DEFAULT_DESK_IDS = new Set(['deepseek_harness', 'chatgpt_app', 'claude_app']);
+
 function getUnifiedRailItems() {
   const hidden = getHiddenPlatforms();
+  const existingPlatNames = new Set(
+    (Array.isArray(state.platforms) ? state.platforms : [])
+      .filter((p) => !p.isLocalDesktop && !hidden.has(p.id))
+      .map((p) => String(p.id || '').toLowerCase())
+  );
   const plats = (Array.isArray(state.platforms) ? state.platforms : [])
     .filter((p) => !p.isLocalDesktop && !hidden.has(p.id))
     .map((p) => ({ kind: 'platform', key: p.id, data: p }));
   const desks = (Array.isArray(state.desktopTargets) ? state.desktopTargets : [])
+    .filter((dt) => {
+      if (!dt || hidden.has(`dt:${dt.id}`)) return false;
+      if (DUPLICATE_DEFAULT_DESK_IDS.has(dt.id)) return false;
+      const kw = String(dt.id || dt.keyword || '').toLowerCase();
+      if ((kw === 'deepseek' || kw === 'chatgpt' || kw === 'claude') && existingPlatNames.has(kw)) return false;
+      return true;
+    })
     .map((dt) => ({ kind: 'desktop', key: `dt:${dt.id}`, data: dt }));
-  const all = [...plats, ...desks];
+  const customAgents = (typeof window.AIHUBListCustomAgents === 'function' ? window.AIHUBListCustomAgents() : [])
+    .filter((ag) => ag && !hidden.has(`ag:${ag.id}`))
+    .map((ag) => ({ kind: 'agent', key: `ag:${ag.id}`, data: ag }));
+  const all = [...plats, ...desks, ...customAgents];
   try {
     const saved = JSON.parse(localStorage.getItem(RAIL_ORDER_KEY) || '[]');
     if (Array.isArray(saved) && saved.length) {
@@ -444,26 +461,57 @@ function renderRail() {
         });
       }
       btn.onclick = () => {
+        window.AIHUBCloseAgentBrain?.();
         selectedPlatform = p.id;
         renderRail();
         renderAccounts();
       };
       bindDrag(btn, item.key);
       rail.appendChild(btn);
-    } else {
-      const dt = item.data;
+    } else if (item.kind === 'agent') {
+      const ag = item.data;
+      const isMasterBrain = window.AIHUBGetMasterBrainId?.() === `ag:${ag.id}`;
+      const isActiveBrain = selectedPlatform === `ag:${ag.id}`;
       const btn = document.createElement('button');
-      btn.className = 'rail-item rail-desktop-item';
-      btn.dataset.desktopId = dt.id;
-      btn.title = `${dt.name}（${dt.exePath ? '已关联EXE' : '窗口唤起'}）· 可上下拖拽自由排序 · 左键唤起 · 右键投递任务`;
-      btn.innerHTML = `<span class="rail-brand-tile">${getDesktopTargetIcon(dt)}</span>`;
-      btn.onclick = async () => {
-        const res = await window.musehub.desktopHandoff(dt.keyword, '', dt.exePath || '');
-        showToast(res.ok ? (res.focused ? `已唤起 ${dt.name}` : res.message) : (res.error || '启动失败'));
+      btn.className = `rail-item rail-desktop-item ${isActiveBrain ? 'active' : ''}`;
+      btn.dataset.agentId = ag.id;
+      btn.title = `${ag.name}${isMasterBrain ? ' ★ 全局主控大脑' : ''} · 左键在软件内打开主控舱 · 右键管理/移除`;
+      const iconHtml = ag.iconUrl
+        ? `<img src="${escapeHtml(ag.iconUrl)}" style="width:28px;height:28px;border-radius:7px;object-fit:cover;" onerror="this.style.display='none'" />`
+        : getDesktopTargetIcon({ name: ag.name, keyword: ag.name });
+      btn.innerHTML = `<span class="rail-brand-tile">${iconHtml}</span>${isMasterBrain ? '<span class="rail-count" style="background:#f59e0b;color:#fff;">★</span>' : ''}`;
+      btn.onclick = () => {
+        selectedPlatform = `ag:${ag.id}`;
+        renderRail();
+        window.AIHUBOpenAgentBrain?.({ source: 'custom', id: ag.id, key: `ag:${ag.id}`, ...ag });
       };
       btn.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
-        openDesktopModal(dt);
+        window.AIHUBContextAgentBrain?.({ source: 'custom', id: ag.id, key: `ag:${ag.id}`, ...ag });
+      });
+      bindDrag(btn, item.key);
+      rail.appendChild(btn);
+    } else {
+      const dt = item.data;
+      const isMasterBrain = window.AIHUBGetMasterBrainId?.() === `dt:${dt.id}`;
+      const isActiveBrain = selectedPlatform === `dt:${dt.id}`;
+      const btn = document.createElement('button');
+      btn.className = `rail-item rail-desktop-item ${isActiveBrain ? 'active' : ''}`;
+      btn.dataset.desktopId = dt.id;
+      btn.title = `${dt.name}${isMasterBrain ? ' ★ 全局主控大脑' : ''} · 左键直接在软件内打开大脑主控舱 · 右键移除/外部投递`;
+      btn.innerHTML = `<span class="rail-brand-tile">${getDesktopTargetIcon(dt)}</span>${isMasterBrain ? '<span class="rail-count" style="background:#f59e0b;color:#fff;">★</span>' : ''}`;
+      btn.onclick = () => {
+        selectedPlatform = `dt:${dt.id}`;
+        renderRail();
+        window.AIHUBOpenAgentBrain?.({ source: 'desktop', id: dt.id, key: `dt:${dt.id}`, ...dt });
+      };
+      btn.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        if (typeof window.AIHUBContextAgentBrain === 'function') {
+          window.AIHUBContextAgentBrain({ source: 'desktop', id: dt.id, key: `dt:${dt.id}`, ...dt }, () => openDesktopModal(dt));
+        } else {
+          openDesktopModal(dt);
+        }
       });
       bindDrag(btn, item.key);
       rail.appendChild(btn);
@@ -3717,6 +3765,18 @@ function bindEvents() {
 
   if ($('btnAddCustomPlatform')) {
     $('btnAddCustomPlatform').onclick = () => {
+      if (typeof window.AIHUBOpenAddAgentModal === 'function') {
+        window.AIHUBOpenAddAgentModal(() => {
+          if ($('customPlatName')) $('customPlatName').value = '';
+          if ($('customPlatUrl')) $('customPlatUrl').value = '';
+          if ($('customPlatIcon')) $('customPlatIcon').value = '';
+          if ($('customPlatColor')) $('customPlatColor').value = '#6366f1';
+          if ($('customPlatAutoAcct')) $('customPlatAutoAcct').checked = true;
+          $('modalAddPlatform')?.classList.remove('hidden');
+          $('customPlatName')?.focus();
+        });
+        return;
+      }
       if ($('customPlatName')) $('customPlatName').value = '';
       if ($('customPlatUrl')) $('customPlatUrl').value = '';
       if ($('customPlatIcon')) $('customPlatIcon').value = '';
