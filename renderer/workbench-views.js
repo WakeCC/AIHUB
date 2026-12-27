@@ -2025,10 +2025,14 @@
     window.AIHUBWorkbench = { setView: setActiveView, refresh: refreshData, restartCanvasIfOverview };
     const popView = new URLSearchParams(location.search).get('popout');
     if (popView) {
-      const titles = { overview: '运行总览', collab: '协作', batches: '批次任务', review: '复盘', approvals: '审批', proxypool: '代理池', notebook: '笔记本', creative: '创作工作台', settings: '设置' };
+      const titles = { overview: '运行总览', collab: '协作', batches: '批次任务', review: '复盘', approvals: '审批', proxypool: '代理池', notebook: '笔记本', creative: '创作工作台', settings: '设置', contacts: '通讯录群聊' };
       document.body.classList.add('is-popout-win');
       document.body.setAttribute('data-popout-title', `AIHUB · ${titles[popView] || popView}`);
       document.title = `AIHUB · ${titles[popView] || popView}`;
+      if (popView === 'contacts') {
+        refreshData().then(() => window.AIHUBOpenContactsChat?.({ fullscreenPopout: true }));
+        return;
+      }
       refreshData().then(() => setActiveView(popView));
       return;
     }

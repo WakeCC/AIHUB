@@ -4296,3 +4296,50 @@ body.is-resizing .wv-cell {
   transition: none !important;
   box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14) !important;
 }
+
+/* ===== Floating Window Rescue Highlight Pulse & Menu Button ===== */
+@keyframes wvFloatRescuePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.78), 0 12px 30px rgba(37, 99, 235, 0.34);
+    outline: 2.5px solid #3b82f6;
+  }
+  55% {
+    box-shadow: 0 0 0 10px rgba(59, 130, 246, 0.16), 0 14px 36px rgba(37, 99, 235, 0.28);
+    outline: 2.5px solid #60a5fa;
+  }
+  100% {
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18);
+    outline: 2.5px solid transparent;
+  }
+}
+.wv-cell.wv-float-tile.wv-float-rescue-pulse {
+  animation: wvFloatRescuePulse 1.15s ease-out 1 !important;
+  outline-offset: 2px;
+}
+.arr-rescue-btn {
+  width: 100%;
+  text-align: center;
+  padding: 6px 8px !important;
+  font-weight: 700 !important;
+  color: #1d4ed8 !important;
+  background: rgba(59, 130, 246, 0.1) !important;
+  border-color: rgba(59, 130, 246, 0.35) !important;
+}
+.arr-rescue-btn:hover {
+  background: rgba(59, 130, 246, 0.18) !important;
+  border-color: rgba(37, 99, 235, 0.55) !important;
+}
+
+/* Guarantee floating window header & close buttons always stay clickable above webview */
+.wv-cell.wv-float-tile .wv-cell-hdr,
+.wv-cell.wv-float-tile .wv-cell-hdr-btns {
+  position: relative !important;
+  z-index: 20 !important;
+  pointer-events: auto !important;
+}
+body.is-heavy-float-drag .wv-cell.wv-float-tile:not(.is-dragging) {
+  box-shadow: none !important;
+}
+body.is-heavy-float-drag .wv-cell webview {
+  pointer-events: none !important;
+}

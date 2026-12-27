@@ -7,6 +7,34 @@
 
   const toast = (m) => { if (typeof window.showToast === 'function') window.showToast(m); };
 
+  function forceClearDragLocks() {
+    document.querySelectorAll('#floatDragShield').forEach((el) => el.remove());
+    document.body.classList.remove('is-float-dragging', 'is-resizing', 'is-stage-dragging', 'is-heavy-float-drag');
+    document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile.is-dragging').forEach((c) => {
+      c.classList.remove('is-dragging');
+      c.style.transform = '';
+    });
+  }
+
+  function closeFloatCell(cell) {
+    if (!cell) return;
+    forceClearDragLocks();
+    const accountId = cell.dataset.accountId;
+    if (accountId) floatState.delete(accountId);
+    cell.classList.remove('wv-float-tile', 'is-dragging', 'wv-float-rescue-pulse');
+    cell.style.cssText = '';
+    cell.classList.add('wv-hidden');
+    cell.querySelectorAll('webview').forEach((wv) => {
+      try { wv.setAudioMuted(true); } catch {}
+      try { wv.stop(); } catch {}
+      try { wv.setZoomFactor(1); } catch {}
+    });
+    const zl = cell.querySelector('[data-role="zoom"]');
+    if (zl) zl.textContent = '100%';
+    cell.querySelectorAll('.wv-resize-handle, .wv-float-popout, .wv-float-alpha, .wv-float-max, .wv-float-close').forEach((el) => el.remove());
+    syncWebviewAudioMuteState();
+  }
+
   // 1. Upgrade Bottom Dock Icons to Crisp Brand SVGs
   const DOCK_BRAND_SVGS = {
     doubao: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#3b82f6"/><circle cx="12" cy="11" r="4.8" fill="#fff"/><circle cx="10.4" cy="10.6" r="0.95" fill="#1e3a8a"/><circle cx="13.6" cy="10.6" r="0.95" fill="#1e3a8a"/><path d="M10.3 13.1c.9.8 2.5.8 3.4 0" stroke="#1e3a8a" stroke-width="1.3" stroke-linecap="round"/></svg>`,
@@ -313,17 +341,111 @@
     }
   }
 
+  function flashFloatHighlight(cell) {
+    if (!cell) return;
+    cell.classList.remove('wv-float-rescue-pulse');
+    void cell.offsetWidth;
+    cell.classList.add('wv-float-rescue-pulse');
+    clearTimeout(cell._rescuePulseTimer);
+    cell._rescuePulseTimer = setTimeout(() => {
+      cell.classList.remove('wv-float-rescue-pulse');
+    }, 1250);
+  }
+
+  function syncWebviewAudioMuteState() {
+    const cells = document.querySelectorAll('#webviewHost .wv-cell');
+    cells.forEach((cell) => {
+      const isHidden = cell.classList.contains('wv-hidden');
+      cell.querySelectorAll('webview').forEach((wv) => {
+        try { wv.setAudioMuted(isHidden); } catch {}
+        if (!wv._audioMuteReadyBound) {
+          wv._audioMuteReadyBound = true;
+          wv.addEventListener('dom-ready', () => {
+            const parentCell = wv.closest('.wv-cell');
+            const hiddenNow = !parentCell || parentCell.classList.contains('wv-hidden');
+            try { wv.setAudioMuted(hiddenNow); } catch {}
+          });
+        }
+      });
+    });
+  }
+
+  function clampAllFloatsToStage() {
+    const pane = $('primaryPane');
+    if (!pane) return 0;
+    const pr = pane.getBoundingClientRect();
+    if (!pr || pr.width < 40 || pr.height < 40) return 0;
+    const floatCells = Array.from(document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile'));
+    if (!floatCells.length) return 0;
+
+    const maxW = Math.max(120, Math.floor(pr.width - 12));
+    const maxH = Math.max(120, Math.floor(pr.height - 12));
+    const minW = Math.min(260, maxW);
+    const minH = Math.min(220, maxH);
+
+    floatCells.forEach((cell) => {
+      const id = cell.dataset.accountId;
+      let st = floatState.get(id);
+      if (!st) {
+        st = {
+          x: cell.offsetLeft || 12,
+          y: cell.offsetTop || 12,
+          w: cell.offsetWidth || 400,
+          h: cell.offsetHeight || 480,
+          z: ++topZ,
+          maximized: false,
+          alpha: 1,
+        };
+        floatState.set(id, st);
+      }
+      st.w = Math.max(minW, Math.min(maxW, Math.round(st.w || 400)));
+      st.h = Math.max(minH, Math.min(maxH, Math.round(st.h || 480)));
+      const maxX = Math.max(6, Math.floor(pr.width - st.w - 6));
+      const maxY = Math.max(6, Math.floor(pr.height - st.h - 6));
+      st.x = Math.max(6, Math.min(maxX, Math.round(st.x || 6)));
+      st.y = Math.max(6, Math.min(maxY, Math.round(st.y || 6)));
+      applyFloatRect(cell, st);
+    });
+    return floatCells.length;
+  }
+
   function makeCellFloating(accountId, dropX, dropY) {
     const cell = document.querySelector(`#webviewHost .wv-cell[data-account-id="${accountId}"]`);
     const pane = $('primaryPane');
     if (!cell || !pane) return;
     const pr = pane.getBoundingClientRect();
+
+    // Already floating -> bring to front, center in visible stage, unmute & pulse highlight without resetting page
+    if (cell.classList.contains('wv-float-tile') && floatState.has(accountId)) {
+      const st = floatState.get(accountId);
+      const maxW = Math.max(120, Math.floor(pr.width - 12));
+      const maxH = Math.max(120, Math.floor(pr.height - 12));
+      const minW = Math.min(260, maxW);
+      const minH = Math.min(220, maxH);
+      st.maximized = false;
+      st.w = Math.max(minW, Math.min(maxW, Math.round(st.w || 400)));
+      st.h = Math.max(minH, Math.min(maxH, Math.round(st.h || 480)));
+      const maxX = Math.max(6, Math.floor(pr.width - st.w - 6));
+      const maxY = Math.max(6, Math.floor(pr.height - st.h - 6));
+      st.x = Math.max(6, Math.min(maxX, Math.round((pr.width - st.w) / 2)));
+      st.y = Math.max(6, Math.min(maxY, Math.round((pr.height - st.h) / 2)));
+      st.z = ++topZ;
+      cell.classList.remove('wv-hidden');
+      $('emptyHint')?.classList.add('hidden');
+      applyFloatRect(cell, st);
+      cell.querySelectorAll('webview').forEach((wv) => { try { wv.setAudioMuted(false); } catch {} });
+      syncWebviewAudioMuteState();
+      flashFloatHighlight(cell);
+      toast('🎯 已将该浮窗拉回视野中央并置顶');
+      return;
+    }
+
     const w = Math.min(400, Math.max(320, Math.round(pr.width * 0.36)));
     const h = Math.min(480, Math.max(360, Math.round(pr.height * 0.62)));
     const safeDropX = typeof dropX === 'number' && Number.isFinite(dropX) ? dropX : (pr.left + pr.width * 0.62);
     const safeDropY = typeof dropY === 'number' && Number.isFinite(dropY) ? dropY : (pr.top + pr.height * 0.42);
-    const relX = Math.max(12, Math.min(pr.width - w - 12, Math.round((safeDropX - pr.left) - w / 2)));
-    const relY = Math.max(12, Math.min(pr.height - h - 12, Math.round((safeDropY - pr.top) - 40)));
+    const relX = Math.max(12, Math.min(Math.max(12, pr.width - w - 12), Math.round((safeDropX - pr.left) - w / 2)));
+    const relY = Math.max(12, Math.min(Math.max(12, pr.height - h - 12), Math.round((safeDropY - pr.top) - 40)));
     const st = { x: relX, y: relY, w, h, z: ++topZ, maximized: false, alpha: 1 };
     floatState.set(accountId, st);
 
@@ -357,19 +479,20 @@
         if (!curSt) return;
         ev.preventDefault();
         ev.stopPropagation();
+        forceClearDragLocks();
         curSt.maximized = false;
         curSt.z = ++topZ;
         applyFloatRect(cell, curSt);
-        let shield = $('floatDragShield');
-        if (!shield) {
-          shield = document.createElement('div');
-          shield.id = 'floatDragShield';
-          shield.style.cssText = 'position:fixed;inset:0;z-index:99990;background:transparent;';
-          document.body.appendChild(shield);
-        }
+        const shield = document.createElement('div');
+        shield.id = 'floatDragShield';
+        shield.style.cssText = 'position:fixed;inset:0;z-index:99990;background:transparent;';
+        document.body.appendChild(shield);
         shield.style.cursor = (c.key === 'nw' || c.key === 'se') ? 'nwse-resize' : 'nesw-resize';
         try { hEl.setPointerCapture(ev.pointerId); } catch {}
         document.body.classList.add('is-resizing', 'is-float-dragging');
+        if (document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile').length >= 6) {
+          document.body.classList.add('is-heavy-float-drag');
+        }
         const sx = ev.clientX, sy = ev.clientY;
         const ox = curSt.x, oy = curSt.y, sw = curSt.w, sh = curSt.h;
         const minW = 260, minH = 220;
@@ -400,14 +523,16 @@
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
-          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-          try { hEl.releasePointerCapture(ev.pointerId); } catch {}
-          $('floatDragShield')?.remove();
-          document.body.classList.remove('is-resizing', 'is-float-dragging');
-          hEl.removeEventListener('pointermove', onMove);
-          hEl.removeEventListener('pointerup', cleanup);
-          hEl.removeEventListener('pointercancel', cleanup);
-          window.removeEventListener('blur', cleanup);
+          try {
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+            try { hEl.releasePointerCapture(ev.pointerId); } catch {}
+            hEl.removeEventListener('pointermove', onMove);
+            hEl.removeEventListener('pointerup', cleanup);
+            hEl.removeEventListener('pointercancel', cleanup);
+            window.removeEventListener('blur', cleanup);
+          } finally {
+            forceClearDragLocks();
+          }
         };
         hEl.addEventListener('pointermove', onMove);
         hEl.addEventListener('pointerup', cleanup);
@@ -462,6 +587,7 @@
         opBtn.remove();
         maxBtn.remove();
         clsBtn.remove();
+        syncWebviewAudioMuteState();
         toast(`↗ 已移出为外部独立窗口：${acct?.name || accountId}`);
       };
       cell._popoutToOsWindow = popoutToOsWindow;
@@ -498,18 +624,7 @@
       clsBtn.textContent = '✕';
       clsBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        floatState.delete(accountId);
-        cell.classList.remove('wv-float-tile');
-        cell.style.cssText = '';
-        cell.classList.add('wv-hidden');
-        try { cell.querySelector('webview')?.setZoomFactor(1); } catch {}
-        const zl = cell.querySelector('[data-role="zoom"]');
-        if (zl) zl.textContent = '100%';
-        cell.querySelectorAll('.wv-resize-handle').forEach((el) => el.remove());
-        popBtn.remove();
-        opBtn.remove();
-        maxBtn.remove();
-        clsBtn.remove();
+        closeFloatCell(cell);
       });
       btns.appendChild(popBtn);
       btns.appendChild(opBtn);
@@ -528,18 +643,19 @@
         const curSt = floatState.get(accountId);
         if (!curSt || curSt.maximized) return;
         ev.preventDefault();
-        let shield = $('floatDragShield');
-        if (!shield) {
-          shield = document.createElement('div');
-          shield.id = 'floatDragShield';
-          shield.style.cssText = 'position:fixed;inset:0;z-index:99990;cursor:grabbing;background:transparent;';
-          document.body.appendChild(shield);
-        }
+        forceClearDragLocks();
+        const shield = document.createElement('div');
+        shield.id = 'floatDragShield';
+        shield.style.cssText = 'position:fixed;inset:0;z-index:99990;cursor:grabbing;background:transparent;';
+        document.body.appendChild(shield);
         try { hdr.setPointerCapture(ev.pointerId); } catch {}
         curSt.z = ++topZ;
         cell.style.zIndex = String(curSt.z);
         cell.classList.add('is-dragging');
         document.body.classList.add('is-resizing', 'is-float-dragging');
+        if (document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile').length >= 6) {
+          document.body.classList.add('is-heavy-float-drag');
+        }
         const sx = ev.clientX, sy = ev.clientY, ox = curSt.x, oy = curSt.y;
         const startRect = cell.getBoundingClientRect();
         let dx = 0, dy = 0, rafId = 0, cleaned = false, willPopout = false;
@@ -589,26 +705,29 @@
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
-          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
-          try { hdr.releasePointerCapture(ev.pointerId); } catch {}
-          $('floatDragShield')?.remove();
-          const shouldPopout = willPopout || (
-            (startRect.right + dx) > (window.innerWidth + 24) ||
-            (startRect.left + dx) < -24 ||
-            (startRect.bottom + dy) > (window.innerHeight + 24) ||
-            (startRect.top + dy) < 8 ||
-            lastClientX <= 6 ||
-            lastClientX >= (window.innerWidth - 6) ||
-            lastClientY <= 6 ||
-            lastClientY >= (window.innerHeight - 6)
-          );
-          setPopHint(false);
-          cell.style.transform = '';
-          cell.classList.remove('is-dragging');
-          document.body.classList.remove('is-resizing', 'is-float-dragging');
-          hdr.removeEventListener('pointermove', onMove);
-          hdr.removeEventListener('pointerup', cleanup);
-          hdr.removeEventListener('pointercancel', cleanup);
+          let shouldPopout = false;
+          try {
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+            try { hdr.releasePointerCapture(ev.pointerId); } catch {}
+            shouldPopout = willPopout || (
+              (startRect.right + dx) > (window.innerWidth + 24) ||
+              (startRect.left + dx) < -24 ||
+              (startRect.bottom + dy) > (window.innerHeight + 24) ||
+              (startRect.top + dy) < 8 ||
+              lastClientX <= 6 ||
+              lastClientX >= (window.innerWidth - 6) ||
+              lastClientY <= 6 ||
+              lastClientY >= (window.innerHeight - 6)
+            );
+            setPopHint(false);
+            cell.style.transform = '';
+            cell.classList.remove('is-dragging');
+            hdr.removeEventListener('pointermove', onMove);
+            hdr.removeEventListener('pointerup', cleanup);
+            hdr.removeEventListener('pointercancel', cleanup);
+          } finally {
+            forceClearDragLocks();
+          }
 
           // Dragged past window edge -> seamlessly pop out as native OS window!
           if (shouldPopout && typeof cell._popoutToOsWindow === 'function') {
@@ -616,8 +735,11 @@
             return;
           }
 
-          curSt.x = Math.max(0, ox + dx);
-          curSt.y = Math.max(0, oy + dy);
+          const curPaneRect = $('primaryPane')?.getBoundingClientRect();
+          const maxX = curPaneRect ? Math.max(6, Math.floor(curPaneRect.width - curSt.w - 6)) : Infinity;
+          const maxY = curPaneRect ? Math.max(6, Math.floor(curPaneRect.height - curSt.h - 6)) : Infinity;
+          curSt.x = Math.max(6, Math.min(maxX, Math.round(ox + dx)));
+          curSt.y = Math.max(6, Math.min(maxY, Math.round(oy + dy)));
           applyFloatRect(cell, curSt);
         };
         hdr.addEventListener('pointermove', onMove);
@@ -625,6 +747,7 @@
         hdr.addEventListener('pointercancel', cleanup);
       });
     }
+    syncWebviewAudioMuteState();
     toast('🪟 已放入自由浮窗，拖动标题栏可移动，拖动右下角可缩放');
   }
 
@@ -657,6 +780,7 @@
         c.className = `wv-cell wv-wall-tile wv-custom-tile${c.classList.contains('is-master') ? ' is-master' : ''}`;
       }
     });
+    syncWebviewAudioMuteState();
     toast(`◫ 已平铺分屏（当前 ${total} 屏）`);
   }
 
@@ -838,13 +962,58 @@
       const closeBtn = cell.querySelector('.wv-float-close');
       if (closeBtn) closeBtn.click();
     });
+    syncWebviewAudioMuteState();
     toast(`已关闭全部 ${floatCells.length} 个浮窗`);
   }
+
+  function rescueAllFloats() {
+    const floatCells = Array.from(document.querySelectorAll('#webviewHost .wv-cell.wv-float-tile'));
+    if (!floatCells.length) {
+      toast('当前没有打开的浮窗');
+      return 0;
+    }
+    floatCells.forEach((cell) => {
+      const id = cell.dataset.accountId;
+      const st = floatState.get(id);
+      if (st) st.maximized = false;
+      cell.classList.remove('wv-hidden');
+    });
+    clampAllFloatsToStage();
+    floatCells.forEach((cell) => {
+      const id = cell.dataset.accountId;
+      const st = floatState.get(id);
+      if (st) {
+        st.z = ++topZ;
+        applyFloatRect(cell, st);
+      }
+      flashFloatHighlight(cell);
+    });
+    syncWebviewAudioMuteState();
+    toast(`🎯 已找回并置顶 ${floatCells.length} 个浮窗`);
+    return floatCells.length;
+  }
+
+  window.AIHUBRescueFloats = rescueAllFloats;
 
   // Bind ⊞ 排列浮窗 popover menu
   const arrBtn = $('btnArrangeFloats');
   const arrMenu = $('arrangeFloatsMenu');
   if (arrBtn && arrMenu) {
+    if (!arrMenu.querySelector('#btnRescueAllFloats')) {
+      const rescueBtn = document.createElement('button');
+      rescueBtn.type = 'button';
+      rescueBtn.id = 'btnRescueAllFloats';
+      rescueBtn.className = 'mini-act arr-rescue-btn';
+      rescueBtn.title = '把所有浮窗拉回当前可视区域并置顶高亮';
+      rescueBtn.textContent = '🎯 一键找回所有浮窗';
+      rescueBtn.addEventListener('click', () => {
+        rescueAllFloats();
+        arrMenu.classList.add('hidden');
+      });
+      const actionsRow = arrMenu.querySelector('.arr-custom-actions');
+      if (actionsRow) actionsRow.insertAdjacentElement('beforebegin', rescueBtn);
+      else arrMenu.appendChild(rescueBtn);
+    }
     arrBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       $('multiScreenMenu')?.classList.add('hidden');
@@ -883,7 +1052,72 @@
   }
 
   // 5. Wire #btnFloatActive ("缩小" button in workspace subbar)
-  window.AIHUBStageDrag = { makeCellFloating, arrangeFloatingWindows, closeAllFloatingWindows };
+  window.AIHUBStageDrag = {
+    makeCellFloating,
+    arrangeFloatingWindows,
+    closeAllFloatingWindows,
+    clampAllFloatsToStage,
+    syncWebviewAudioMuteState,
+    rescueFloats: rescueAllFloats,
+  };
+
+  // Auto-clamp floats on window resize & #primaryPane ResizeObserver (80ms debounce)
+  let clampTimer = 0;
+  const scheduleClampAllFloats = () => {
+    clearTimeout(clampTimer);
+    clampTimer = setTimeout(() => {
+      clampAllFloatsToStage();
+    }, 80);
+  };
+  window.addEventListener('resize', scheduleClampAllFloats);
+  const primaryPaneEl = $('primaryPane');
+  if (primaryPaneEl && typeof ResizeObserver === 'function') {
+    const paneResizeObs = new ResizeObserver(scheduleClampAllFloats);
+    paneResizeObs.observe(primaryPaneEl);
+  }
+
+  // Lightweight MutationObserver on #webviewHost to eliminate ghost audio from hidden webviews
+  const wvHostEl = $('webviewHost');
+  if (wvHostEl && typeof MutationObserver === 'function') {
+    let audioSyncRaf = 0;
+    const scheduleAudioSync = () => {
+      if (audioSyncRaf) return;
+      audioSyncRaf = requestAnimationFrame(() => {
+        audioSyncRaf = 0;
+        syncWebviewAudioMuteState();
+      });
+    };
+    const audioObs = new MutationObserver(scheduleAudioSync);
+    audioObs.observe(wvHostEl, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+  }
+
+  // Global anti-lockup fallback: clear any stuck #floatDragShield & drag states
+  document.addEventListener('mouseup', (e) => {
+    if (!e || e.buttons === 0) forceClearDragLocks();
+  }, true);
+  document.addEventListener('pointercancel', () => forceClearDragLocks(), true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') forceClearDragLocks();
+  }, true);
+  window.addEventListener('blur', () => forceClearDragLocks());
+
+  // Capture-phase fallback delegate so ✕ close button ALWAYS responds immediately
+  document.addEventListener('click', (ev) => {
+    const closeBtn = ev.target?.closest?.('.wv-float-close, .wv-float-tile [data-act="close"]');
+    if (!closeBtn) return;
+    const cell = closeBtn.closest('.wv-cell');
+    if (!cell) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeFloatCell(cell);
+  }, true);
+
+  syncWebviewAudioMuteState();
   $('btnFloatActive')?.addEventListener('click', () => {
     const activeCell = document.querySelector('#webviewHost .wv-cell.wv-visible') || document.querySelector('.acct-v2.active, .acct-card.active');
     const id = activeCell?.dataset?.accountId || activeCell?.dataset?.id;
