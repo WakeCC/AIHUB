@@ -988,6 +988,70 @@ app.whenReady().then(async () => {
     return { ok: true, id: win.id };
   });
 
+  const popoutAccountWindows = new Map(); // accountId -> BrowserWindow
+  ipcMain.handle('window:popout-account', async (_ev, { accountId = '', url = '', title = 'AIHUB 独立窗口', x, y, width, height } = {}) => {
+    const key = String(accountId || url || Date.now());
+    const existing = popoutAccountWindows.get(key);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+        try { existing.setPosition(Math.round(x), Math.round(y)); } catch {}
+      }
+      existing.show();
+      existing.focus();
+      return { ok: true, id: existing.id, reused: true };
+    }
+    const acct = store?.getAccounts?.().find((a) => a.id === accountId) || null;
+    if (acct) {
+      try { await applySessionProxy(acct); } catch {}
+    }
+    const targetUrl = String(url || acct?.url || 'https://muse.ai');
+    const winTitle = String(title || (acct ? `AIHUB · ${acct.name}` : 'AIHUB 独立窗口'));
+    const winOpts = {
+      width: Math.max(420, Number(width) || 960),
+      height: Math.max(360, Number(height) || 720),
+      minWidth: 360,
+      minHeight: 300,
+      title: winTitle,
+      backgroundColor: '#f6f3ec',
+      icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
+      autoHideMenuBar: true,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#00000000',
+        symbolColor: '#64748b',
+        height: 40,
+      },
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: true,
+      },
+    };
+    if (typeof x === 'number' && Number.isFinite(x)) winOpts.x = Math.round(x);
+    if (typeof y === 'number' && Number.isFinite(y)) winOpts.y = Math.round(y);
+    const win = new BrowserWindow(winOpts);
+    popoutAccountWindows.set(key, win);
+    win.on('closed', () => { if (popoutAccountWindows.get(key) === win) popoutAccountWindows.delete(key); });
+    win.loadFile(path.join(__dirname, '..', 'renderer', 'popout-account.html'), {
+      query: {
+        accountId: String(accountId || ''),
+        url: targetUrl,
+        title: winTitle,
+      },
+    });
+    return { ok: true, id: win.id };
+  });
+
+  ipcMain.handle('window:toggle-always-on-top', (ev) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (!win || win.isDestroyed()) return { ok: false, pinned: false };
+    const next = !win.isAlwaysOnTop();
+    win.setAlwaysOnTop(next);
+    return { ok: true, pinned: next };
+  });
+
   ipcMain.handle('skills:list-local', () => listLocalSkills());
   ipcMain.handle('skills:read-local', (_ev, skillFiles) => {
     const out = [];

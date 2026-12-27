@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIHUB 独立窗口</title>
+  <style>
+    :root {
+      --bg: #f6f3ec;
+      --bar: #faf7f1;
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #1c1917;
+      --muted: #64748b;
+      --btn-bg: rgba(15, 23, 42, 0.05);
+      --btn-hover: rgba(15, 23, 42, 0.1);
+      --accent: #d9462f;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    .pop-bar {
+      height: 40px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 144px 0 10px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      -webkit-app-region: drag;
+      user-select: none;
+    }
+    .pop-btn {
+      -webkit-app-region: no-drag;
+      border: 1px solid var(--border);
+      background: var(--btn-bg);
+      color: var(--text);
+      height: 26px;
+      min-width: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .pop-btn:hover { background: var(--btn-hover); }
+    .pop-btn.is-pinned {
+      background: rgba(217, 70, 47, 0.12);
+      border-color: rgba(217, 70, 47, 0.45);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .pop-title {
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-right: 4px;
+    }
+    .pop-url {
+      flex: 1;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pop-stage {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      background: #ffffff;
+    }
+    .pop-stage webview {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <div class="pop-bar">
+    <button type="button" class="pop-btn" id="btnBack" title="后退">←</button>
+    <button type="button" class="pop-btn" id="btnFwd" title="前进">→</button>
+    <button type="button" class="pop-btn" id="btnReload" title="刷新">↻</button>
+    <button type="button" class="pop-btn" id="btnHome" title="回到首页">🏠</button>
+    <span class="pop-title" id="popTitle">AIHUB</span>
+    <span class="pop-url" id="popUrl"></span>
+    <button type="button" class="pop-btn" id="btnPin" title="始终置顶在最前">📌 置顶</button>
+  </div>
+  <div class="pop-stage" id="popStage"></div>
+  <script>
+    (async function initPopoutAccount() {
+      const qs = new URLSearchParams(location.search);
+      const accountId = qs.get('accountId') || '';
+      const homeUrl = qs.get('url') || 'https://muse.ai';
+      const title = qs.get('title') || 'AIHUB 独立窗口';
+      document.title = title;
+      document.getElementById('popTitle').textContent = title;
+      document.getElementById('popUrl').textContent = homeUrl;
+
+      let fpPreload = '';
+      try {
+        const res = await window.musehub?.getState?.();
+        fpPreload = res?.fpPreloadUrl || '';
+      } catch {}
+
+      const wv = document.createElement('webview');
+      wv.setAttribute('partition', `persist:${accountId || 'default'}`);
+      wv.setAttribute('allowpopups', '');
+      wv.setAttribute('webpreferences', 'contextIsolation=no');
+      if (fpPreload) wv.setAttribute('preload', fpPreload);
+      wv.src = homeUrl;
+      document.getElementById('popStage').appendChild(wv);
+
+      wv.addEventListener('did-navigate', (ev) => {
+        if (ev.url) document.getElementById('popUrl').textContent = ev.url;
+      });
+      wv.addEventListener('did-navigate-in-page', (ev) => {
+        if (ev.url) document.getElementById('popUrl').textContent = ev.url;
+      });
+      wv.addEventListener('new-window', (ev) => {
+        if (ev.url && /^https?:\/\//i.test(ev.url)) {
+          try { wv.loadURL(ev.url); } catch {}
+        }
+      });
+
+      document.getElementById('btnBack').addEventListener('click', () => {
+        try { if (wv.canGoBack()) wv.goBack(); } catch {}
+      });
+      document.getElementById('btnFwd').addEventListener('click', () => {
+        try { if (wv.canGoForward()) wv.goForward(); } catch {}
+      });
+      document.getElementById('btnReload').addEventListener('click', () => {
+        try { wv.reload(); } catch {}
+      });
+      document.getElementById('btnHome').addEventListener('click', () => {
+        try { wv.loadURL(homeUrl); } catch {}
+      });
+      const pinBtn = document.getElementById('btnPin');
+      pinBtn.addEventListener('click', async () => {
+        try {
+          const res = await window.musehub?.toggleAlwaysOnTop?.();
+          const pinned = Boolean(res?.pinned);
+          pinBtn.classList.toggle('is-pinned', pinned);
+          pinBtn.textContent = pinned ? '📌 已置顶' : '📌 置顶';
+        } catch {}
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -301,6 +301,56 @@
     // Add opacity toggle, maximize & close buttons in header
     const btns = cell.querySelector('.wv-cell-hdr-btns');
     if (btns && !btns.querySelector('.wv-float-close')) {
+      const popBtn = document.createElement('button');
+      popBtn.type = 'button';
+      popBtn.className = 'mini-act wv-float-popout';
+      popBtn.title = '移出为软件外部独立窗口（可拖到副屏）';
+      popBtn.textContent = '↗';
+      const popoutToOsWindow = async (screenX, screenY) => {
+        if (typeof window.musehub?.popoutAccount !== 'function') return toast('当前版本不支持独立窗口弹出');
+        let acct = null;
+        try {
+          const stData = await window.musehub.getState();
+          acct = (stData?.accounts || []).find((a) => a.id === accountId) || null;
+        } catch {}
+        const wvEl = cell.querySelector('webview');
+        let liveUrl = acct?.url || '';
+        try {
+          const u = wvEl?.getURL?.();
+          if (u && /^https?:\/\//i.test(u)) liveUrl = u;
+        } catch {}
+        const curSt = floatState.get(accountId);
+        const popW = Math.max(460, Math.min(1180, Math.round((curSt?.w || 420) * 1.45)));
+        const popH = Math.max(420, Math.min(860, Math.round((curSt?.h || 520) * 1.25)));
+        const px = typeof screenX === 'number' && Number.isFinite(screenX) ? Math.max(0, Math.round(screenX - popW / 2)) : undefined;
+        const py = typeof screenY === 'number' && Number.isFinite(screenY) ? Math.max(0, Math.round(screenY - 24)) : undefined;
+        await window.musehub.popoutAccount({
+          accountId,
+          url: liveUrl,
+          title: `AIHUB · ${acct?.name || '独立窗口'}`,
+          x: px,
+          y: py,
+          width: popW,
+          height: popH,
+        });
+        // Collapse in-app float tile so it doesn't duplicate memory/GPU
+        floatState.delete(accountId);
+        cell.classList.remove('wv-float-tile');
+        cell.style.cssText = '';
+        cell.classList.add('wv-hidden');
+        try { wvEl?.setZoomFactor?.(1); } catch {}
+        cell.querySelectorAll('.wv-resize-handle').forEach((el) => el.remove());
+        popBtn.remove();
+        opBtn.remove();
+        maxBtn.remove();
+        clsBtn.remove();
+        toast(`↗ 已移出为外部独立窗口：${acct?.name || accountId}`);
+      };
+      cell._popoutToOsWindow = popoutToOsWindow;
+      popBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        popoutToOsWindow(ev.screenX, ev.screenY);
+      });
       const opBtn = document.createElement('button');
       opBtn.type = 'button';
       opBtn.className = 'mini-act wv-float-alpha';
@@ -338,10 +388,12 @@
         const zl = cell.querySelector('[data-role="zoom"]');
         if (zl) zl.textContent = '100%';
         cell.querySelectorAll('.wv-resize-handle').forEach((el) => el.remove());
+        popBtn.remove();
         opBtn.remove();
         maxBtn.remove();
         clsBtn.remove();
       });
+      btns.appendChild(popBtn);
       btns.appendChild(opBtn);
       btns.appendChild(maxBtn);
       btns.appendChild(clsBtn);
@@ -372,13 +424,18 @@
         document.body.classList.add('is-resizing', 'is-float-dragging');
         const sx = ev.clientX, sy = ev.clientY, ox = curSt.x, oy = curSt.y;
         let dx = 0, dy = 0, rafId = 0, cleaned = false;
+        let lastClientX = sx, lastClientY = sy, lastScreenX = ev.screenX, lastScreenY = ev.screenY;
         const flush = () => {
           rafId = 0;
           cell.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
         };
         const onMove = (e) => {
-          dx = Math.max(-ox, e.clientX - sx);
-          dy = Math.max(-oy, e.clientY - sy);
+          lastClientX = e.clientX;
+          lastClientY = e.clientY;
+          lastScreenX = e.screenX;
+          lastScreenY = e.screenY;
+          dx = e.clientX - sx;
+          dy = e.clientY - sy;
           if (!rafId) rafId = requestAnimationFrame(flush);
         };
         const cleanup = () => {
@@ -387,16 +444,29 @@
           if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
           try { hdr.releasePointerCapture(ev.pointerId); } catch {}
           $('floatDragShield')?.remove();
-          curSt.x = Math.max(0, ox + dx);
-          curSt.y = Math.max(0, oy + dy);
           cell.style.transform = '';
           cell.classList.remove('is-dragging');
-          applyFloatRect(cell, curSt);
           document.body.classList.remove('is-resizing', 'is-float-dragging');
           hdr.removeEventListener('pointermove', onMove);
           hdr.removeEventListener('pointerup', cleanup);
           hdr.removeEventListener('pointercancel', cleanup);
           window.removeEventListener('blur', cleanup);
+
+          // Dragged outside main AIHUB window bounds -> seamlessly pop out as native OS window!
+          const outOfBounds = (
+            lastClientX < -24 ||
+            lastClientX > window.innerWidth + 24 ||
+            lastClientY < -24 ||
+            lastClientY > window.innerHeight + 24
+          );
+          if (outOfBounds && typeof cell._popoutToOsWindow === 'function') {
+            cell._popoutToOsWindow(lastScreenX, lastScreenY);
+            return;
+          }
+
+          curSt.x = Math.max(0, ox + dx);
+          curSt.y = Math.max(0, oy + dy);
+          applyFloatRect(cell, curSt);
         };
         hdr.addEventListener('pointermove', onMove);
         hdr.addEventListener('pointerup', cleanup);

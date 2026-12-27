@@ -50,6 +50,8 @@ contextBridge.exposeInMainWorld('musehub', {
     return () => ipcRenderer.removeListener('muse:noise-event', handler);
   },
   popoutModule: (payload) => ipcRenderer.invoke('window:popout-module', payload),
+  popoutAccount: (payload) => ipcRenderer.invoke('window:popout-account', payload),
+  toggleAlwaysOnTop: () => ipcRenderer.invoke('window:toggle-always-on-top'),
 
   listTasks: (filter = {}) => ipcRenderer.invoke('tasks:list', filter),
   checkDuplicateTask: (topic, excludeId = '') => ipcRenderer.invoke('tasks:check-dup', { topic, excludeId }),
