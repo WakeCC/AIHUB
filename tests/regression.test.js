@@ -337,6 +337,25 @@ for (const relPath of ['一键打包安装包.bat', '使用说明书.md', 'READM
   });
 }
 
+test('Popout native window template exists: renderer/popout-account.html', () => {
+  const full = path.join(ROOT, 'renderer', 'popout-account.html');
+  assert(fs.existsSync(full), 'Missing file: renderer/popout-account.html');
+  const stat = fs.statSync(full);
+  assert(stat.size > 200, `renderer/popout-account.html is unexpectedly small (${stat.size} bytes)`);
+});
+
+test('electron/main.js exposes muse:save-media-from-webview and window:popout-account IPC handlers', () => {
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  assert(
+    mainSrc.includes('muse:save-media-from-webview'),
+    "electron/main.js missing IPC handler 'muse:save-media-from-webview'"
+  );
+  assert(
+    mainSrc.includes('window:popout-account'),
+    "electron/main.js missing IPC handler 'window:popout-account'"
+  );
+});
+
 // ============================================================
 // Summary
 // ============================================================

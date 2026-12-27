@@ -913,6 +913,11 @@ app.whenReady().then(async () => {
     return saveMediaToDownloadsAndReveal(sess, url, prefix || (acct ? acct.name : 'aihub_media'), fallbackDataUrl || '');
   });
 
+  ipcMain.handle('muse:save-media-from-webview', async (ev, { url, prefix, fallbackDataUrl } = {}) => {
+    const sess = ev.sender?.session || session.defaultSession;
+    return saveMediaToDownloadsAndReveal(sess, url, prefix || 'muse_video', fallbackDataUrl || '');
+  });
+
   const emitNoiseLine = (accountId) => (line) => {
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {

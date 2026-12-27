@@ -673,50 +673,93 @@
   });
   document.querySelectorAll('#floatingDock .dock-btn').forEach((btn) => {
     if (btn.id === 'btnDockCollapse') return;
-    const baseTip = btn.getAttribute('title') || btn.querySelector('small')?.textContent || '';
-    if (!baseTip.includes('右键')) {
-      btn.setAttribute('title', `${baseTip ? baseTip + ' · ' : ''}右键直接移出为外部独立窗口`);
+    const dockAct = btn.dataset.dockAction || '';
+    const dockPlat = btn.dataset.dockPlatform || '';
+    const label = btn.querySelector('small')?.textContent?.trim() || btn.dataset.dockName || dockPlat || dockAct;
+    if (dockAct === 'group') {
+      btn.setAttribute('title', '群聊协作 · 左键打开 · 右键或拖出窗口外弹出独立窗口');
+    } else if (dockAct === 'office') {
+      btn.setAttribute('title', '2D 办公室看板 · 左键打开 · 右键或拖出窗口外弹出独立窗口');
+    } else if (dockPlat) {
+      btn.setAttribute('title', `${label} · 左键打开 · 拖动分屏/浮窗 · 右键或拖出窗口外弹出独立窗口`);
+    } else {
+      const baseTip = btn.getAttribute('title') || label;
+      if (!baseTip.includes('右键')) {
+        btn.setAttribute('title', `${baseTip ? baseTip + ' · ' : ''}右键直接移出为外部独立窗口`);
+      }
     }
+
     btn.addEventListener('contextmenu', async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      const act = btn.dataset.dockAction;
-      const sx = Math.max(40, Math.round(ev.screenX - 420));
-      const sy = Math.max(40, Math.round(ev.screenY - 520));
-      if (act === 'group') {
-        await window.musehub?.popoutModule?.({ view: 'collab', title: 'AIHUB · 群聊协作', x: sx, y: sy, width: 1080, height: 740 });
-        showStudioToast('↗ 已将「群聊协作」弹出为外部独立窗口');
-        return;
-      }
-      if (act === 'office') {
-        await window.musehub?.popoutModule?.({ view: 'overview', title: 'AIHUB · 办公室看板', x: sx, y: sy, width: 1160, height: 760 });
-        showStudioToast('↗ 已将「办公室看板」弹出为外部独立窗口');
-        return;
-      }
-      const plat = btn.dataset.dockPlatform;
-      if (!plat || typeof window.musehub?.popoutAccount !== 'function') return;
-      const accts = await getAccounts();
-      let found = accts.find((a) => a.platform === plat);
-      if (!found) {
-        found = await window.musehub.addAccount({
-          platform: plat,
-          name: btn.dataset.dockName || plat,
-          url: btn.dataset.dockUrl,
-          proxy: '',
-          note: '从底部 Dock 快捷接入',
+      if (btn.dataset.popping === '1') return;
+      btn.dataset.popping = '1';
+      try {
+        const act = btn.dataset.dockAction;
+        if (act === 'group') {
+          if (typeof window.musehub?.popoutModule !== 'function') {
+            showStudioToast('当前版本不支持独立窗口弹出');
+            return;
+          }
+          const popW = 1080, popH = 740;
+          const sx = Number.isFinite(ev.screenX) ? Math.round(ev.screenX - popW / 2) : undefined;
+          const sy = Number.isFinite(ev.screenY) ? Math.max(24, Math.round(ev.screenY - popH + 60)) : undefined;
+          await window.musehub.popoutModule({ view: 'collab', title: 'AIHUB · 群聊协作', x: sx, y: sy, width: popW, height: popH });
+          showStudioToast('↗ 已将「群聊协作」弹出为外部独立窗口');
+          return;
+        }
+        if (act === 'office') {
+          if (typeof window.musehub?.popoutModule !== 'function') {
+            showStudioToast('当前版本不支持独立窗口弹出');
+            return;
+          }
+          const popW = 1160, popH = 760;
+          const sx = Number.isFinite(ev.screenX) ? Math.round(ev.screenX - popW / 2) : undefined;
+          const sy = Number.isFinite(ev.screenY) ? Math.max(24, Math.round(ev.screenY - popH + 60)) : undefined;
+          await window.musehub.popoutModule({ view: 'overview', title: 'AIHUB · 办公室看板', x: sx, y: sy, width: popW, height: popH });
+          showStudioToast('↗ 已将「办公室看板」弹出为外部独立窗口');
+          return;
+        }
+        const plat = btn.dataset.dockPlatform;
+        if (!plat || typeof window.musehub?.popoutAccount !== 'function') return;
+        const accts = await getAccounts();
+        let found = accts.find((a) => a.platform === plat);
+        if (!found) {
+          if (!btn.dataset.dockUrl || typeof window.musehub?.addAccount !== 'function') {
+            showStudioToast(`该平台（${label}）尚未建号，请先在左侧添加账号`);
+            return;
+          }
+          found = await window.musehub.addAccount({
+            platform: plat,
+            name: btn.dataset.dockName || label || plat,
+            url: btn.dataset.dockUrl,
+            proxy: '',
+            note: '从底部 Dock 快捷接入',
+          });
+          if (typeof window.refreshState === 'function') await window.refreshState();
+        }
+        if (!found?.id) {
+          showStudioToast(`创建 ${label} 账号失败，请重试`);
+          return;
+        }
+        const popW = 960, popH = 720;
+        const sx = Number.isFinite(ev.screenX) ? Math.round(ev.screenX - popW / 2) : undefined;
+        const sy = Number.isFinite(ev.screenY) ? Math.max(24, Math.round(ev.screenY - popH + 60)) : undefined;
+        await window.musehub.popoutAccount({
+          accountId: found.id,
+          url: found.url || btn.dataset.dockUrl,
+          title: `AIHUB · ${found.name}`,
+          x: sx,
+          y: sy,
+          width: popW,
+          height: popH,
         });
-        if (typeof window.refreshState === 'function') await window.refreshState();
+        showStudioToast(`↗ 已将「${found.name}」移出为外部独立窗口（可拖到副屏）`);
+      } catch (err) {
+        showStudioToast(`弹出独立窗口失败：${err?.message || err}`);
+      } finally {
+        btn.dataset.popping = '';
       }
-      await window.musehub.popoutAccount({
-        accountId: found.id,
-        url: found.url || btn.dataset.dockUrl,
-        title: `AIHUB · ${found.name}`,
-        x: sx,
-        y: sy,
-        width: 960,
-        height: 720,
-      });
-      showStudioToast(`↗ 已将「${found.name}」移出为外部独立窗口（可拖到副屏）`);
     });
     btn.addEventListener('click', async () => {
       const act = btn.dataset.dockAction;

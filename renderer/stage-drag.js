@@ -18,32 +18,58 @@
     toutiao: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#e53935"/><path d="M6.5 8h11M6.5 12h7.5M6.5 16h11" stroke="#fff" stroke-width="2" stroke-linecap="round"/><circle cx="16.5" cy="12" r="1.4" fill="#fff"/></svg>`,
     bilibili: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="20" height="20" rx="6" fill="#fb7299"/><rect x="5.5" y="7.5" width="13" height="9.5" rx="2.8" fill="none" stroke="#fff" stroke-width="1.8"/><path d="M8.5 5l2.2 2.4M15.5 5l-2.2 2.4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="9.6" cy="12" r="1.15" fill="#fff"/><circle cx="14.4" cy="12" r="1.15" fill="#fff"/></svg>`,
   };
-  document.querySelectorAll('#floatingDock .dock-btn[data-dock-platform]').forEach((btn) => {
+  const isPointerOutOfWindow = (cx, cy) => (
+    cx < -20 ||
+    cx > window.innerWidth + 20 ||
+    cy < -20 ||
+    cy > window.innerHeight + 20
+  );
+
+  document.querySelectorAll('#floatingDock .dock-btn[data-dock-platform], #floatingDock .dock-btn[data-dock-action="group"], #floatingDock .dock-btn[data-dock-action="office"]').forEach((btn) => {
     btn.draggable = false; // Use pointer-based drag so <button> never swallows drags on Windows Chromium
-    const svg = DOCK_BRAND_SVGS[btn.dataset.dockPlatform];
+    const pid = btn.dataset.dockPlatform || '';
+    const dockAction = btn.dataset.dockAction || '';
+    const svg = pid ? DOCK_BRAND_SVGS[pid] : '';
     const sp = btn.querySelector('span');
     if (svg && sp) {
       sp.className = 'dock-brand-tile';
       sp.innerHTML = svg;
     }
 
-    btn.addEventListener('mousedown', (ev) => {
+    btn.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       const sx = ev.clientX, sy = ev.clientY;
+      let lastClientX = sx, lastClientY = sy;
+      let lastScreenX = ev.screenX, lastScreenY = ev.screenY;
       let started = false;
-      const pid = btn.dataset.dockPlatform;
+      let cleaned = false;
 
       const onMove = (e) => {
+        lastClientX = e.clientX;
+        lastClientY = e.clientY;
+        lastScreenX = e.screenX;
+        lastScreenY = e.screenY;
         const dist = Math.hypot(e.clientX - sx, e.clientY - sy);
         if (!started && dist > 14 && (sy - e.clientY > 8 || dist > 20)) {
           started = true;
-          draggingPlatformId = pid;
+          draggingPlatformId = pid || null;
           draggingAcctId = null;
           btn.classList.add('is-dock-held');
           document.body.classList.add('is-stage-dragging');
-          const ov = getOrCreateOverlay();
-          bindOverlayEvents(ov);
-          ov?.classList.remove('hidden');
+          try { btn.setPointerCapture(ev.pointerId); } catch {}
+          // Add full-screen transparent drag shield above webviews so drags never freeze
+          let shield = $('floatDragShield');
+          if (!shield) {
+            shield = document.createElement('div');
+            shield.id = 'floatDragShield';
+            shield.style.cssText = 'position:fixed;inset:0;z-index:99990;cursor:grabbing;background:transparent;';
+            document.body.appendChild(shield);
+          }
+          if (pid) {
+            const ov = getOrCreateOverlay();
+            bindOverlayEvents(ov);
+            ov?.classList.remove('hidden');
+          }
           // Create crisp Apple-style floating preview card following cursor
           let ghost = $('dockDragGhost');
           if (!ghost) {
@@ -51,50 +77,138 @@
             ghost.id = 'dockDragGhost';
             document.body.appendChild(ghost);
           }
-          const lbl = btn.querySelector('small')?.textContent || btn.dataset.dockName || pid;
-          ghost.innerHTML = `<div class="ddg-icon">${svg || ''}</div><div class="ddg-meta"><strong>${lbl}</strong><span id="ddgHint">松手打开浮窗</span></div>`;
+          const lbl = btn.querySelector('small')?.textContent || btn.dataset.dockName || pid || dockAction;
+          const iconHtml = svg || (sp ? sp.innerHTML : '↗');
+          ghost.innerHTML = `<div class="ddg-icon">${iconHtml}</div><div class="ddg-meta"><strong>${lbl}</strong><span id="ddgHint">${pid ? '松手打开浮窗 / 拖出窗口外独立弹出' : '拖出窗口外松手弹出独立窗口'}</span></div>`;
           ghost.style.opacity = '1';
         }
         if (started) {
           const ghost = $('dockDragGhost');
           const ov = $('stageDropOverlay');
+          const outOfBounds = isPointerOutOfWindow(e.clientX, e.clientY);
           let hoveredMode = '';
-          ov?.querySelectorAll('.stage-drop-zone').forEach((z) => {
-            const r = z.getBoundingClientRect();
-            const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-            z.classList.toggle('is-over', inside);
-            if (inside) hoveredMode = z.dataset.dropMode || '';
-          });
+          if (pid) {
+            ov?.querySelectorAll('.stage-drop-zone').forEach((z) => {
+              const r = z.getBoundingClientRect();
+              const inside = !outOfBounds && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+              z.classList.toggle('is-over', inside);
+              if (inside) hoveredMode = z.dataset.dropMode || '';
+            });
+          }
           if (ghost) {
+            ghost.classList.toggle('is-popout-ready', outOfBounds);
             const hint = ghost.querySelector('#ddgHint');
-            if (hint) hint.textContent = hoveredMode === 'tile' ? '◫ 松手平铺分屏' : (hoveredMode === 'float' ? '🪟 松手自由浮窗' : '拖动选择区域');
+            if (hint) {
+              if (outOfBounds) {
+                hint.textContent = '↗ 松手弹出外部独立窗口';
+              } else if (pid) {
+                hint.textContent = hoveredMode === 'tile' ? '◫ 松手平铺分屏' : (hoveredMode === 'float' ? '🪟 松手自由浮窗' : '拖出窗口外弹出独立窗口');
+              } else {
+                hint.textContent = '继续拖出窗口外松手弹出独立窗口';
+              }
+            }
             ghost.style.transform = `translate3d(${e.clientX - 64}px, ${e.clientY - 30}px, 0) scale(1.06) rotate(-2deg)`;
           }
         }
       };
 
-      const onUp = async (e) => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+      const onEnd = async (e) => {
+        if (cleaned) return;
+        cleaned = true;
+        if (e && typeof e.clientX === 'number' && Number.isFinite(e.clientX)) {
+          lastClientX = e.clientX;
+          lastClientY = e.clientY;
+        }
+        if (e && typeof e.screenX === 'number' && Number.isFinite(e.screenX)) {
+          lastScreenX = e.screenX;
+          lastScreenY = e.screenY;
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+        window.removeEventListener('blur', onEnd);
+        try { btn.releasePointerCapture(ev.pointerId); } catch {}
+        $('floatDragShield')?.remove();
         btn.classList.remove('is-dock-held');
         $('dockDragGhost')?.remove();
         if (!started) return;
+
         // Suppress the trailing click event after a drag
         const blockClick = (ce) => { ce.preventDefault(); ce.stopPropagation(); };
         btn.addEventListener('click', blockClick, { once: true, capture: true });
-        setTimeout(() => btn.removeEventListener('click', blockClick, { capture: true }), 80);
+        setTimeout(() => btn.removeEventListener('click', blockClick, { capture: true }), 100);
 
         const ov = $('stageDropOverlay');
         let mode = 'float';
-        ov?.querySelectorAll('.stage-drop-zone').forEach((z) => {
-          const r = z.getBoundingClientRect();
-          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-            mode = z.dataset.dropMode || 'float';
-          }
-        });
-        const dropX = e.clientX, dropY = e.clientY;
+        if (pid) {
+          ov?.querySelectorAll('.stage-drop-zone').forEach((z) => {
+            const r = z.getBoundingClientRect();
+            if (lastClientX >= r.left && lastClientX <= r.right && lastClientY >= r.top && lastClientY <= r.bottom) {
+              mode = z.dataset.dropMode || 'float';
+            }
+          });
+        }
+        const dropX = lastClientX, dropY = lastClientY;
+        const outOfBounds = isPointerOutOfWindow(dropX, dropY);
         hideOverlay();
 
+        // Dragged outside main AIHUB window bounds -> pop out as native OS window at cursor release position!
+        if (outOfBounds) {
+          if (dockAction === 'group') {
+            if (typeof window.musehub?.popoutModule !== 'function') return toast('当前版本不支持独立窗口弹出');
+            const popW = 1080, popH = 740;
+            const px = Number.isFinite(lastScreenX) ? Math.round(lastScreenX - popW / 2) : undefined;
+            const py = Number.isFinite(lastScreenY) ? Math.max(0, Math.round(lastScreenY - 28)) : undefined;
+            await window.musehub.popoutModule({ view: 'collab', title: 'AIHUB · 群聊协作', x: px, y: py, width: popW, height: popH });
+            toast('↗ 已拖出为外部独立窗口：群聊协作');
+            return;
+          }
+          if (dockAction === 'office') {
+            if (typeof window.musehub?.popoutModule !== 'function') return toast('当前版本不支持独立窗口弹出');
+            const popW = 1160, popH = 760;
+            const px = Number.isFinite(lastScreenX) ? Math.round(lastScreenX - popW / 2) : undefined;
+            const py = Number.isFinite(lastScreenY) ? Math.max(0, Math.round(lastScreenY - 28)) : undefined;
+            await window.musehub.popoutModule({ view: 'overview', title: 'AIHUB · 办公室看板', x: px, y: py, width: popW, height: popH });
+            toast('↗ 已拖出为外部独立窗口：办公室看板');
+            return;
+          }
+          if (pid) {
+            if (typeof window.musehub?.popoutAccount !== 'function') return toast('当前版本不支持独立窗口弹出');
+            const st = await window.musehub?.getState?.();
+            let acct = (st?.accounts || []).find((a) => a.platform === pid);
+            if (!acct && btn.dataset.dockUrl && typeof window.musehub?.addAccount === 'function') {
+              acct = await window.musehub.addAccount({
+                platform: pid,
+                name: btn.dataset.dockName || pid,
+                url: btn.dataset.dockUrl,
+                proxy: '',
+                note: '从底部 Dock 快捷接入',
+              });
+              await window.refreshState?.();
+            }
+            if (!acct) return toast('该平台下暂无账号，请先创建');
+            const popW = 960, popH = 720;
+            const px = Number.isFinite(lastScreenX) ? Math.round(lastScreenX - popW / 2) : undefined;
+            const py = Number.isFinite(lastScreenY) ? Math.max(0, Math.round(lastScreenY - 28)) : undefined;
+            await window.musehub.popoutAccount({
+              accountId: acct.id,
+              url: acct.url || btn.dataset.dockUrl,
+              title: `AIHUB · ${acct.name}`,
+              x: px,
+              y: py,
+              width: popW,
+              height: popH,
+            });
+            toast(`↗ 已拖出为外部独立窗口：${acct.name}`);
+            return;
+          }
+        }
+
+        // Released inside main AIHUB window
+        if (!pid) {
+          toast('💡 拖出 AIHUB 主窗口外松手，或右键图标即可弹出外部独立窗口');
+          return;
+        }
         const st = await window.musehub?.getState?.();
         let acct = (st?.accounts || []).find((a) => a.platform === pid);
         if (!acct && btn.dataset.dockUrl && typeof window.musehub?.addAccount === 'function') {
@@ -102,6 +216,8 @@
             platform: pid,
             name: btn.dataset.dockName || pid,
             url: btn.dataset.dockUrl,
+            proxy: '',
+            note: '从底部 Dock 快捷接入',
           });
           await window.refreshState?.();
         }
@@ -112,8 +228,10 @@
         else makeCellFloating(acct.id, dropX, dropY);
       };
 
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
+      window.addEventListener('blur', onEnd);
     });
   });
 

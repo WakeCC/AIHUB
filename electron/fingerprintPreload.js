@@ -245,3 +245,204 @@ const { ipcRenderer, webFrame } = require('electron');
     webFrame.executeJavaScript(code, true).catch(() => {});
   } catch {}
 })();
+
+(function injectMuseVideoSaveButtons() {
+  try {
+    if (typeof location === 'undefined' || !/(^|\.)muse\.ai$/i.test(location.hostname)) return;
+
+    const STYLE_ID = 'aihub-muse-video-save-style';
+    const BTN_CLASS = 'aihub-muse-video-save-btn';
+
+    const ensureStyle = () => {
+      if (document.getElementById(STYLE_ID)) return;
+      const root = document.head || document.documentElement;
+      if (!root) return;
+      const style = document.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = `
+        .${BTN_CLASS} {
+          position: absolute;
+          right: 10px;
+          bottom: 10px;
+          z-index: 9999;
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 5px 12px;
+          border-radius: 999px;
+          border: 1px solid rgba(15, 23, 42, 0.12);
+          background: rgba(255, 255, 255, 0.94);
+          color: #0f172a;
+          font-size: 12px;
+          font-weight: 600;
+          line-height: 1.25;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16);
+          backdrop-filter: blur(6px);
+          cursor: pointer;
+          user-select: none;
+          transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+        }
+        .${BTN_CLASS}:hover:not(:disabled) {
+          background: #ffffff;
+          color: #2563eb;
+          border-color: rgba(37, 99, 235, 0.35);
+          box-shadow: 0 4px 14px rgba(37, 99, 235, 0.22);
+          transform: translateY(-1px);
+        }
+        .${BTN_CLASS}:active:not(:disabled) {
+          transform: translateY(0);
+        }
+        .${BTN_CLASS}:disabled {
+          opacity: 0.85;
+          cursor: wait;
+        }
+      `;
+      root.appendChild(style);
+    };
+
+    const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+      reader.readAsDataURL(blob);
+    });
+
+    const triggerAnchorDownload = (url) => {
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `muse_video_${Date.now()}.mp4`;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const attachSaveButton = (video) => {
+      if (!video || !video.isConnected) return;
+      if (video.__aihubSaveBtn && video.__aihubSaveBtn.isConnected) return;
+      const parent = video.parentElement;
+      if (!parent) return;
+      const rect = video.getBoundingClientRect();
+      if (rect.width < 90 || rect.height < 90) return;
+
+      ensureStyle();
+      try {
+        if (window.getComputedStyle(parent).position === 'static') {
+          parent.style.position = 'relative';
+        }
+      } catch {}
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = BTN_CLASS;
+      btn.textContent = '💾 保存';
+      btn.title = '保存视频到本地下载目录';
+
+      const stopEvt = (ev) => {
+        ev.stopPropagation();
+      };
+      btn.addEventListener('pointerdown', stopEvt);
+      btn.addEventListener('mousedown', stopEvt);
+      btn.addEventListener('mouseup', stopEvt);
+
+      btn.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (btn.dataset.saving === '1') return;
+        btn.dataset.saving = '1';
+        btn.disabled = true;
+        btn.textContent = '保存中...';
+
+        const resetLater = () => {
+          setTimeout(() => {
+            btn.textContent = '💾 保存';
+            btn.disabled = false;
+            btn.dataset.saving = '0';
+          }, 2000);
+        };
+
+        try {
+          const src = video.currentSrc || video.src || video.querySelector('source')?.src || '';
+          let res = null;
+          if (/^https?:\/\//i.test(src)) {
+            res = await ipcRenderer.invoke('muse:save-media-from-webview', {
+              url: src,
+              prefix: 'muse_video',
+            });
+          } else if (/^blob:/i.test(src)) {
+            try {
+              const fetched = await fetch(src);
+              const blob = await fetched.blob();
+              const dataUrl = await blobToDataUrl(blob);
+              res = await ipcRenderer.invoke('muse:save-media-from-webview', {
+                url: '',
+                prefix: 'muse_video',
+                fallbackDataUrl: dataUrl,
+              });
+            } catch {
+              res = { ok: triggerAnchorDownload(src) };
+            }
+            if (!res || !res.ok) {
+              res = { ok: triggerAnchorDownload(src) };
+            }
+          } else if (/^data:/i.test(src)) {
+            res = await ipcRenderer.invoke('muse:save-media-from-webview', {
+              url: '',
+              prefix: 'muse_video',
+              fallbackDataUrl: src,
+            });
+          } else {
+            res = { ok: false };
+          }
+
+          btn.textContent = (res && res.ok) ? '✅ 已保存' : '保存失败';
+        } catch {
+          btn.textContent = '保存失败';
+        }
+        resetLater();
+      });
+
+      parent.appendChild(btn);
+      video.__aihubSaveBtn = btn;
+    };
+
+    const scanVideos = () => {
+      try {
+        const videos = document.querySelectorAll('video');
+        for (let i = 0; i < videos.length; i++) {
+          attachSaveButton(videos[i]);
+        }
+      } catch {}
+    };
+
+    let throttleTimer = null;
+    const scheduleScan = () => {
+      if (throttleTimer) return;
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        scanVideos();
+      }, 300);
+    };
+
+    const startObserver = () => {
+      scanVideos();
+      if (!document.documentElement) return;
+      const obs = new MutationObserver(scheduleScan);
+      obs.observe(document.documentElement, { childList: true, subtree: true });
+      document.addEventListener('loadedmetadata', scheduleScan, true);
+      document.addEventListener('canplay', scheduleScan, true);
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+    } else {
+      startObserver();
+    }
+  } catch {}
+})();

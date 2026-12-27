@@ -4803,7 +4803,12 @@ window.ensureWebview = ensureWebview;
         const fname = String(raw || '').split('?')[0].split('/').pop() || `${acct.name}_image.png`;
         return `<div class="proto-media-card"><img class="proto-media-img" src="${escapeHtml(prev)}" loading="lazy" data-lb-prev="${escapeHtml(prev)}" data-lb-raw="${escapeHtml(raw)}" data-lb-acct="${escapeHtml(acct.id)}" data-lb-name="${escapeHtml(fname)}" title="点击查看大图" /><button type="button" class="proto-save-link" data-inline-save="1" data-lb-prev="${escapeHtml(prev)}" data-lb-raw="${escapeHtml(raw)}" data-lb-acct="${escapeHtml(acct.id)}" data-lb-name="${escapeHtml(fname)}">保存</button></div>`;
       }).join('');
-      const vidsHtml = (m.vids || []).map((src) => `<div style="margin-top:8px;"><video class="proto-media-vid" style="margin-top:0;" src="${escapeHtml(src)}" controls muted playsinline></video><button type="button" class="btn-ghost btn-xs" style="margin-top:4px;" onclick="window.musehub.saveMuseMedia({accountId:'${escapeHtml(acct.id)}',url:'${escapeHtml(src)}',prefix:'${escapeHtml(acct.name)}_video'}).then(r=>window.showToast&&window.showToast(r&&r.ok?'✅ 已保存并打开文件夹':'保存失败'))">💾 保存视频并打开文件夹</button></div>`).join('');
+      const vidsHtml = (m.vids || []).map((vidObj) => {
+        const src = typeof vidObj === 'string' ? vidObj : (vidObj.rawUrl || vidObj.url || vidObj.preview || '');
+        if (!src) return '';
+        const fname = String(src || '').split('?')[0].split('/').pop() || `${acct.name}_video.mp4`;
+        return `<div class="proto-media-card"><video class="proto-media-vid" style="margin-top:0;" src="${escapeHtml(src)}" controls muted playsinline></video><button type="button" class="proto-save-link" data-inline-save="1" data-lb-prev="" data-lb-raw="${escapeHtml(src)}" data-lb-acct="${escapeHtml(acct.id)}" data-lb-name="${escapeHtml(fname)}">保存</button></div>`;
+      }).join('');
       const bodyHtml = m.text
         ? (typeof window.AIHUBProtoRich?.formatBubbleRichHtml === 'function' ? window.AIHUBProtoRich.formatBubbleRichHtml(m.text) : escapeHtml(m.text))
         : '';

@@ -6,14 +6,51 @@
   <title>AIHUB 独立窗口</title>
   <style>
     :root {
+      --bg: #f4f6fb;
+      --bar: #ffffff;
+      --border: rgba(15, 23, 42, 0.11);
+      --border-hover: rgba(15, 23, 42, 0.24);
+      --text: #18181b;
+      --muted: #64748b;
+      --btn-bg: rgba(15, 23, 42, 0.045);
+      --btn-hover: rgba(15, 23, 42, 0.1);
+      --btn-active: rgba(15, 23, 42, 0.16);
+      --pill-bg: rgba(15, 23, 42, 0.04);
+      --accent: #d9462f;
+      --accent-soft: rgba(217, 70, 47, 0.12);
+      --accent-border: rgba(217, 70, 47, 0.45);
+      --stage-bg: #ffffff;
+    }
+    :root[data-apple-skin="warm"] {
       --bg: #f6f3ec;
       --bar: #faf7f1;
-      --border: rgba(15, 23, 42, 0.1);
+      --border: rgba(28, 25, 23, 0.11);
+      --border-hover: rgba(28, 25, 23, 0.24);
       --text: #1c1917;
-      --muted: #64748b;
-      --btn-bg: rgba(15, 23, 42, 0.05);
-      --btn-hover: rgba(15, 23, 42, 0.1);
-      --accent: #d9462f;
+      --muted: #78716c;
+      --btn-bg: rgba(28, 25, 23, 0.05);
+      --btn-hover: rgba(28, 25, 23, 0.1);
+      --btn-active: rgba(28, 25, 23, 0.16);
+      --pill-bg: rgba(28, 25, 23, 0.045);
+    }
+    :root[data-theme="dark"] {
+      --bg: #111318;
+      --bar: #171a22;
+      --border: rgba(255, 255, 255, 0.11);
+      --border-hover: rgba(255, 255, 255, 0.24);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --btn-bg: rgba(255, 255, 255, 0.06);
+      --btn-hover: rgba(255, 255, 255, 0.13);
+      --btn-active: rgba(255, 255, 255, 0.2);
+      --pill-bg: rgba(255, 255, 255, 0.05);
+      --accent: #f97316;
+      --accent-soft: rgba(249, 115, 22, 0.18);
+      --accent-border: rgba(249, 115, 22, 0.52);
+      --stage-bg: #111318;
+    }
+    * {
+      box-sizing: border-box;
     }
     html, body {
       margin: 0;
@@ -28,7 +65,7 @@
       flex-direction: column;
     }
     .pop-bar {
-      height: 40px;
+      height: 42px;
       flex-shrink: 0;
       display: flex;
       align-items: center;
@@ -38,30 +75,88 @@
       border-bottom: 1px solid var(--border);
       -webkit-app-region: drag;
       user-select: none;
+      transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+    }
+    .pop-nav-group,
+    .pop-zoom-group {
+      -webkit-app-region: no-drag;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .pop-zoom-group {
+      background: var(--pill-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
     }
     .pop-btn {
       -webkit-app-region: no-drag;
       border: 1px solid var(--border);
       background: var(--btn-bg);
       color: var(--text);
-      height: 26px;
-      min-width: 26px;
+      height: 28px;
+      min-width: 28px;
       padding: 0 8px;
       border-radius: 7px;
       font-size: 12px;
+      line-height: 1;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 4px;
-      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease, opacity 120ms ease;
     }
-    .pop-btn:hover { background: var(--btn-hover); }
+    .pop-btn:hover:not(:disabled) {
+      background: var(--btn-hover);
+      border-color: var(--border-hover);
+    }
+    .pop-btn:active:not(:disabled) {
+      background: var(--btn-active);
+      transform: scale(0.95);
+    }
+    .pop-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    .pop-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    .pop-zoom-group .pop-btn {
+      height: 22px;
+      min-width: 22px;
+      padding: 0 6px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .pop-zoom-group .pop-btn:hover:not(:disabled) {
+      background: var(--btn-hover);
+    }
+    .pop-zoom-group .pop-zoom-label {
+      min-width: 44px;
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .pop-zoom-group .pop-zoom-label:hover:not(:disabled) {
+      color: var(--text);
+    }
     .pop-btn.is-pinned {
-      background: rgba(217, 70, 47, 0.12);
-      border-color: rgba(217, 70, 47, 0.45);
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
       color: var(--accent);
       font-weight: 700;
+    }
+    .pop-btn.is-pinned:hover:not(:disabled) {
+      background: var(--accent-soft);
+      border-color: var(--accent);
     }
     .pop-title {
       font-size: 13px;
@@ -69,7 +164,9 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      margin-right: 4px;
+      margin: 0 4px 0 6px;
+      max-width: 180px;
+      flex-shrink: 0;
     }
     .pop-url {
       flex: 1;
@@ -79,12 +176,15 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--pill-bg);
     }
     .pop-stage {
       flex: 1;
       min-height: 0;
       position: relative;
-      background: #ffffff;
+      background: var(--stage-bg);
     }
     .pop-stage webview {
       position: absolute;
@@ -98,17 +198,43 @@
 </head>
 <body>
   <div class="pop-bar">
-    <button type="button" class="pop-btn" id="btnBack" title="后退">←</button>
-    <button type="button" class="pop-btn" id="btnFwd" title="前进">→</button>
-    <button type="button" class="pop-btn" id="btnReload" title="刷新">↻</button>
-    <button type="button" class="pop-btn" id="btnHome" title="回到首页">🏠</button>
+    <div class="pop-nav-group">
+      <button type="button" class="pop-btn" id="btnBack" title="后退（也支持鼠标侧键）">←</button>
+      <button type="button" class="pop-btn" id="btnFwd" title="前进">→</button>
+      <button type="button" class="pop-btn" id="btnReload" title="刷新页面">↻</button>
+      <button type="button" class="pop-btn" id="btnHome" title="回到首页">🏠</button>
+    </div>
     <span class="pop-title" id="popTitle">AIHUB</span>
     <span class="pop-url" id="popUrl"></span>
+    <div class="pop-zoom-group" aria-label="页面缩放">
+      <button type="button" class="pop-btn" id="btnZoomOut" title="缩小页面 (Ctrl -)">−</button>
+      <button type="button" class="pop-btn pop-zoom-label" id="btnZoomReset" title="重置缩放为 100% (Ctrl 0)">100%</button>
+      <button type="button" class="pop-btn" id="btnZoomIn" title="放大页面 (Ctrl +)">+</button>
+    </div>
     <button type="button" class="pop-btn" id="btnPin" title="始终置顶在最前">📌 置顶</button>
   </div>
   <div class="pop-stage" id="popStage"></div>
   <script>
     (async function initPopoutAccount() {
+      // 1. Sync AIHUB theme from localStorage (supports dark / light / spatial / warm)
+      const THEME_KEY = 'aihub_studio_theme';
+      function syncThemeFromStorage() {
+        let raw = 'dark';
+        try {
+          raw = localStorage.getItem(THEME_KEY) || localStorage.getItem('theme') || 'dark';
+        } catch {}
+        const skin = String(raw || 'dark').toLowerCase();
+        const isDark = skin === 'dark';
+        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-apple-skin', skin);
+      }
+      syncThemeFromStorage();
+      window.addEventListener('storage', (ev) => {
+        if (!ev.key || ev.key === THEME_KEY || ev.key === 'theme') {
+          syncThemeFromStorage();
+        }
+      });
+
       const qs = new URLSearchParams(location.search);
       const accountId = qs.get('accountId') || '';
       const homeUrl = qs.get('url') || 'https://muse.ai';
@@ -131,6 +257,32 @@
       wv.src = homeUrl;
       document.getElementById('popStage').appendChild(wv);
 
+      // 2. Zoom controls (50% ~ 150%)
+      const MIN_ZOOM = 0.5;
+      const MAX_ZOOM = 1.5;
+      const ZOOM_STEP = 0.1;
+      let zoomFactor = 1.0;
+
+      const btnZoomOut = document.getElementById('btnZoomOut');
+      const btnZoomReset = document.getElementById('btnZoomReset');
+      const btnZoomIn = document.getElementById('btnZoomIn');
+
+      function applyZoom(nextZoom) {
+        const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(nextZoom * 100) / 100));
+        zoomFactor = clamped;
+        btnZoomReset.textContent = `${Math.round(zoomFactor * 100)}%`;
+        btnZoomOut.disabled = zoomFactor <= MIN_ZOOM + 0.001;
+        btnZoomIn.disabled = zoomFactor >= MAX_ZOOM - 0.001;
+        try { wv.setZoomFactor(zoomFactor); } catch {}
+      }
+      applyZoom(1.0);
+
+      wv.addEventListener('dom-ready', () => {
+        try { wv.setZoomFactor(zoomFactor); } catch {}
+      });
+      wv.addEventListener('did-finish-load', () => {
+        try { wv.setZoomFactor(zoomFactor); } catch {}
+      });
       wv.addEventListener('did-navigate', (ev) => {
         if (ev.url) document.getElementById('popUrl').textContent = ev.url;
       });
@@ -143,6 +295,7 @@
         }
       });
 
+      // 3. Navigation & Zoom buttons
       document.getElementById('btnBack').addEventListener('click', () => {
         try { if (wv.canGoBack()) wv.goBack(); } catch {}
       });
@@ -155,6 +308,37 @@
       document.getElementById('btnHome').addEventListener('click', () => {
         try { wv.loadURL(homeUrl); } catch {}
       });
+      btnZoomOut.addEventListener('click', () => applyZoom(zoomFactor - ZOOM_STEP));
+      btnZoomReset.addEventListener('click', () => applyZoom(1.0));
+      btnZoomIn.addEventListener('click', () => applyZoom(zoomFactor + ZOOM_STEP));
+
+      // 4. Mouse side-button back / forward navigation
+      window.addEventListener('mouseup', (ev) => {
+        if (ev.button === 3) {
+          ev.preventDefault();
+          try { if (wv.canGoBack()) wv.goBack(); } catch {}
+        } else if (ev.button === 4) {
+          ev.preventDefault();
+          try { if (wv.canGoForward()) wv.goForward(); } catch {}
+        }
+      });
+
+      // Keyboard zoom shortcuts (Ctrl +/-/0)
+      window.addEventListener('keydown', (ev) => {
+        if (!ev.ctrlKey && !ev.metaKey) return;
+        if (ev.key === '-' || ev.key === '_') {
+          ev.preventDefault();
+          applyZoom(zoomFactor - ZOOM_STEP);
+        } else if (ev.key === '=' || ev.key === '+') {
+          ev.preventDefault();
+          applyZoom(zoomFactor + ZOOM_STEP);
+        } else if (ev.key === '0') {
+          ev.preventDefault();
+          applyZoom(1.0);
+        }
+      });
+
+      // 5. Always-on-top pin toggle
       const pinBtn = document.getElementById('btnPin');
       pinBtn.addEventListener('click', async () => {
         try {
