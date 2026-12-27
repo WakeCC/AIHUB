@@ -671,6 +671,10 @@
     if (lbl) lbl.textContent = isCollapsed ? '展开' : '收起';
     if (ico) ico.textContent = isCollapsed ? '▴' : '▾';
   });
+  $('btnOpenContactsChat')?.addEventListener('click', () => {
+    if (typeof window.AIHUBOpenContactsChat === 'function') window.AIHUBOpenContactsChat();
+  });
+
   document.querySelectorAll('#floatingDock .dock-btn').forEach((btn) => {
     if (btn.id === 'btnDockCollapse') return;
     const dockAct = btn.dataset.dockAction || '';
@@ -764,6 +768,10 @@
     btn.addEventListener('click', async () => {
       const act = btn.dataset.dockAction;
       if (act === 'group') {
+        if (typeof window.AIHUBOpenContactsChat === 'function') {
+          window.AIHUBOpenContactsChat();
+          return;
+        }
         const nav = document.querySelector('.studio-nav-btn[data-wb-view="collab"]');
         if (nav) { nav.click(); return; }
         return openStudioModal('relay');

@@ -1544,11 +1544,15 @@ async function runProbeAllIps(platform = '') {
   await refreshState();
   const okCnt = (res.results || []).filter((r) => r.ok).length;
   const total = (res.results || []).length;
-  if (res.collisions && res.collisions.length) {
-    const colTxt = res.collisions.map((c) => `${c.ip} (${c.accounts.join(' / ')})`).join('；');
-    showToast(`⚠️ 发现撞 IP！${colTxt}`);
+  const ipRule = typeof window.AIHUBGetIpAlertRule === 'function' ? window.AIHUBGetIpAlertRule() : { enabled: true, maxPerIp: 3 };
+  const realCollisions = ipRule.enabled
+    ? (res.collisions || []).filter((c) => Array.isArray(c.accounts) && c.accounts.length > ipRule.maxPerIp)
+    : [];
+  if (realCollisions.length) {
+    const colTxt = realCollisions.map((c) => `${c.ip} (${c.accounts.join(' / ')})`).join('；');
+    showToast(`⚠️ 发现撞 IP（超过 ${ipRule.maxPerIp} 个号共用）！${colTxt}`);
   } else {
-    showToast(`✅ ${platName} 测 IP 完成：${okCnt}/${total} 连通，无撞 IP`);
+    showToast(`✅ ${platName} 测 IP 完成：${okCnt}/${total} 连通，无异常撞 IP`);
   }
 }
 

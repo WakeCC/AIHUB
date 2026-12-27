@@ -262,8 +262,8 @@ const { ipcRenderer, webFrame } = require('electron');
       style.textContent = `
         .${BTN_CLASS} {
           position: absolute;
+          top: 10px;
           right: 10px;
-          bottom: 10px;
           z-index: 9999;
           display: inline-flex;
           align-items: center;
@@ -278,7 +278,6 @@ const { ipcRenderer, webFrame } = require('electron');
           line-height: 1.25;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16);
-          backdrop-filter: blur(6px);
           cursor: pointer;
           user-select: none;
           transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
