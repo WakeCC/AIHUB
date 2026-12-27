@@ -176,8 +176,27 @@
     c.closePath();
   }
 
+  let lastFrameTs = 0;
+
   function drawScene(t) {
     if (!ctx || !canvas) return;
+    // Auto-stop if canvas was detached from DOM to prevent background GPU/CPU leak
+    if (!canvas.isConnected) {
+      rafId = null;
+      return;
+    }
+    // Skip expensive redraws when window/panel is hidden
+    if (document.hidden || canvas.offsetParent === null) {
+      rafId = requestAnimationFrame(drawScene);
+      return;
+    }
+    // Cap idle animation to ~30fps (60fps while dragging) to save ~50% GPU/CPU
+    const minInterval = dragAgent ? 16 : 33;
+    if (t && lastFrameTs && (t - lastFrameTs) < minInterval) {
+      rafId = requestAnimationFrame(drawScene);
+      return;
+    }
+    lastFrameTs = t || performance.now();
     const light = isLight();
     const bg = light ? '#f4f7fb' : '#070911';
     const gridCol = light ? 'rgba(15,23,42,0.045)' : 'rgba(139,92,246,0.055)';

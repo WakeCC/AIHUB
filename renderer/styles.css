@@ -200,9 +200,9 @@ body.is-resizing webview {
 }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .dot-ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
-.dot-work { background: var(--warn); box-shadow: 0 0 7px var(--warn); animation: pulse 1.2s infinite; }
+.dot-work { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
 .dot-err { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
-.dot-load { background: #38bdf8; box-shadow: 0 0 6px #38bdf8; animation: pulse 1s infinite; }
+.dot-load { background: #38bdf8; box-shadow: 0 0 5px #38bdf8; }
 .dot-sys { background: #64748b; }
 
 @keyframes pulse {
@@ -815,8 +815,8 @@ button { font-family: inherit; }
 
 
 /* ===== MUSE Studio Fusion UI & 2D Office Board ===== */
-.topbar { backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
-.modal { backdrop-filter: blur(8px); }
+.topbar { border-bottom: 1px solid var(--border); }
+.modal { backdrop-filter: blur(4px); }
 .modal-card { box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45); border: 1px solid var(--border); }
 .studio-hint {
   background: var(--panel-2);
@@ -2270,7 +2270,7 @@ html, body {
 :root[data-apple-skin="light"] .studio-topbar,
 :root[data-apple-skin="light"] .sidebar,
 :root[data-apple-skin="light"] .rail {
-  backdrop-filter: blur(28px) saturate(180%);
+  background: rgba(248, 250, 252, 0.94);
 }
 :root[data-apple-skin="light"] .studio-nav-btn.is-active {
   background: #ffffff;
@@ -2312,11 +2312,10 @@ html, body {
 :root[data-apple-skin="spatial"] .rail,
 :root[data-apple-skin="spatial"] .sidebar,
 :root[data-apple-skin="spatial"] .main {
-  background: rgba(255, 255, 255, 0.66);
-  backdrop-filter: blur(36px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.95);
   border-radius: 20px;
-  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
   overflow: hidden;
 }
 :root[data-apple-skin="spatial"] .v-resizer { background: transparent; }
@@ -4283,6 +4282,8 @@ body.is-stage-dragging .wv-cell webview {
   position: relative !important;
   z-index: 2 !important;
   background: var(--surface, #ffffff) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   flex-shrink: 0 !important;
 }
 .wv-cell.wv-float-tile.is-dragging {
