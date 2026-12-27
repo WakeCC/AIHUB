@@ -541,11 +541,41 @@
         cell.classList.add('is-dragging');
         document.body.classList.add('is-resizing', 'is-float-dragging');
         const sx = ev.clientX, sy = ev.clientY, ox = curSt.x, oy = curSt.y;
-        let dx = 0, dy = 0, rafId = 0, cleaned = false;
+        const startRect = cell.getBoundingClientRect();
+        let dx = 0, dy = 0, rafId = 0, cleaned = false, willPopout = false;
         let lastClientX = sx, lastClientY = sy, lastScreenX = ev.screenX, lastScreenY = ev.screenY;
+        let popHint = null;
+        const setPopHint = (show) => {
+          if (show === willPopout) return;
+          willPopout = show;
+          cell.style.outline = show ? '2.5px solid #2563eb' : '';
+          cell.style.outlineOffset = show ? '2px' : '';
+          if (show) {
+            if (!popHint) {
+              popHint = document.createElement('div');
+              popHint.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:99999;padding:7px 16px;border-radius:999px;background:#2563eb;color:#fff;font-size:12.5px;font-weight:700;box-shadow:0 10px 28px rgba(37,99,235,0.38);pointer-events:none;white-space:nowrap;';
+              popHint.textContent = '↗ 松手即可移出为桌面独立窗口（可拖到副屏）';
+              document.body.appendChild(popHint);
+            }
+          } else if (popHint) {
+            popHint.remove();
+            popHint = null;
+          }
+        };
         const flush = () => {
           rafId = 0;
           cell.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          const hitEdge = (
+            (startRect.right + dx) > (window.innerWidth + 24) ||
+            (startRect.left + dx) < -24 ||
+            (startRect.bottom + dy) > (window.innerHeight + 24) ||
+            (startRect.top + dy) < 8 ||
+            lastClientX <= 6 ||
+            lastClientX >= (window.innerWidth - 6) ||
+            lastClientY <= 6 ||
+            lastClientY >= (window.innerHeight - 6)
+          );
+          setPopHint(hitEdge);
         };
         const onMove = (e) => {
           lastClientX = e.clientX;
@@ -562,22 +592,26 @@
           if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
           try { hdr.releasePointerCapture(ev.pointerId); } catch {}
           $('floatDragShield')?.remove();
+          const shouldPopout = willPopout || (
+            (startRect.right + dx) > (window.innerWidth + 24) ||
+            (startRect.left + dx) < -24 ||
+            (startRect.bottom + dy) > (window.innerHeight + 24) ||
+            (startRect.top + dy) < 8 ||
+            lastClientX <= 6 ||
+            lastClientX >= (window.innerWidth - 6) ||
+            lastClientY <= 6 ||
+            lastClientY >= (window.innerHeight - 6)
+          );
+          setPopHint(false);
           cell.style.transform = '';
           cell.classList.remove('is-dragging');
           document.body.classList.remove('is-resizing', 'is-float-dragging');
           hdr.removeEventListener('pointermove', onMove);
           hdr.removeEventListener('pointerup', cleanup);
           hdr.removeEventListener('pointercancel', cleanup);
-          window.removeEventListener('blur', cleanup);
 
-          // Dragged outside main AIHUB window bounds -> seamlessly pop out as native OS window!
-          const outOfBounds = (
-            lastClientX < -24 ||
-            lastClientX > window.innerWidth + 24 ||
-            lastClientY < -24 ||
-            lastClientY > window.innerHeight + 24
-          );
-          if (outOfBounds && typeof cell._popoutToOsWindow === 'function') {
+          // Dragged past window edge -> seamlessly pop out as native OS window!
+          if (shouldPopout && typeof cell._popoutToOsWindow === 'function') {
             cell._popoutToOsWindow(lastScreenX, lastScreenY);
             return;
           }
@@ -589,7 +623,6 @@
         hdr.addEventListener('pointermove', onMove);
         hdr.addEventListener('pointerup', cleanup);
         hdr.addEventListener('pointercancel', cleanup);
-        window.addEventListener('blur', cleanup);
       });
     }
     toast('🪟 已放入自由浮窗，拖动标题栏可移动，拖动右下角可缩放');
