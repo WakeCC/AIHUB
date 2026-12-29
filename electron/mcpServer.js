@@ -300,6 +300,10 @@ class LocalMcpServer {
     }
   }
 
+  async callTool(name, args = {}) {
+    return this._dispatchTool(name, args || {});
+  }
+
   async _dispatchTool(name, args) {
     if (name === 'list_accounts') {
       return this.handlers.listAccounts(args.platform);
@@ -341,4 +345,4 @@ class LocalMcpServer {
   }
 }
 
-module.exports = { LocalMcpServer };
+module.exports = { LocalMcpServer, TOOL_DEFINITIONS };

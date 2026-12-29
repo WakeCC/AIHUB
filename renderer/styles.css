@@ -753,7 +753,7 @@ button { font-family: inherit; }
 /* Modals */
 .modal {
   position: fixed; inset: 0; background: rgba(2, 6, 16, 0.72);
-  backdrop-filter: blur(6px); z-index: 950;
+  backdrop-filter: blur(6px); z-index: 1200;
   display: flex; align-items: center; justify-content: center;
 }
 .modal-card {
@@ -806,10 +806,11 @@ button { font-family: inherit; }
   white-space: pre-wrap; max-height: 130px; overflow-y: auto;
 }
 .toast {
-  position: fixed; right: 20px; bottom: 20px; z-index: 1000;
-  background: #1e293b; border: 1px solid rgba(167,139,250,0.55);
+  position: fixed; right: 20px; bottom: 20px; z-index: 2147483000 !important;
+  pointer-events: none;
+  background: #1e293b; border: 1px solid rgba(167,139,250,0.65);
   color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
-  box-shadow: 0 12px 30px rgba(0,0,0,0.5);
+  box-shadow: 0 14px 36px rgba(0,0,0,0.55);
 }
 .hidden { display: none !important; }
 
@@ -2550,12 +2551,17 @@ html, body {
 .acct-v2-grip { margin-left: auto; color: var(--muted); font-size: 12px; cursor: grab; letter-spacing: -1px; flex-shrink: 0; }
 
 .acct-v2-menu {
-  position: absolute; top: 30px; right: 8px; z-index: 60;
+  position: absolute; top: 30px; right: 8px; z-index: 2450 !important;
   min-width: 146px; padding: 5px; border-radius: 10px;
   background: var(--surface); border: 1px solid var(--border-strong);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.34);
   display: flex; flex-direction: column; gap: 2px;
 }
+/* Card & sidebar with an open "···" menu must sit above sibling cards, resizers & bottom Dock! */
+#sidebarPane:has(.acct-v2-menu:not(.hidden)) { position: relative; z-index: 2400 !important; }
+.acct-v2:has(.acct-v2-menu:not(.hidden)) { z-index: 2400 !important; transform: none !important; }
+/* Flip the menu upward when the card is close to the bottom of the scroll list */
+.acct-v2-menu.up { top: auto; bottom: 30px; }
 .acct-v2-menu button {
   text-align: left; padding: 6px 9px; border-radius: 7px; border: none;
   background: transparent; color: var(--text); font-size: 12px; font-weight: 600;
@@ -3494,7 +3500,7 @@ body.is-resizing webview {
 /* ===== Floating Movable & Resizable Module Window (macOS Style) ===== */
 #workbenchViews.wb-float-win {
   position: absolute !important;
-  z-index: 42;
+  z-index: 520 !important;
   display: flex !important;
   flex-direction: column;
   border-radius: 16px;
@@ -3854,7 +3860,35 @@ body.is-popout-win::before {
   background: var(--surface-2, #f8fafc);
   border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.22));
   -webkit-app-region: drag;
-  z-index: 9999;
+  /* Must stay below secondary modals (.modal / #contactsChatOverlay / #csCanvasModal) so top-right X/Minimize buttons are NEVER blocked by OS drag hit-testing! */
+  z-index: 90;
+}
+
+/* Guarantee every secondary modal, overlay & header button is 100% exempt from Electron window drag hit-testing */
+.modal,
+.modal-card,
+#contactsChatOverlay:not(.is-popout-full),
+.cc-picker-modal,
+#csCanvasModal,
+.ai-agent-drawer,
+#aihubMinTray {
+  -webkit-app-region: no-drag !important;
+}
+.modal {
+  z-index: 10200 !important;
+}
+.modal-hdr button,
+.modal-ftr button,
+.close-modal,
+.cc-topbar button,
+.cc-picker-card button,
+#csCanvasModal button,
+.aia-hdr button,
+[data-mw-min],
+[data-mw-close] {
+  -webkit-app-region: no-drag !important;
+  pointer-events: auto !important;
+  cursor: pointer !important;
 }
 
 /* Apple-style lifted drag ghost card + keep Dock labels single-line */
@@ -3981,7 +4015,7 @@ body.is-stage-dragging .wv-cell webview {
   background: rgba(59, 130, 246, 0.75) !important;
 }
 
-/* Center floating Dock inside left workspace stage (#primaryPane); keep collapsed pill tucked at its bottom-right */
+/* Center floating Dock inside left workspace stage (#primaryPane); keep strictly below settings, menus & modals! */
 #floatingDock {
   position: absolute !important;
   left: 50% !important;
@@ -3989,7 +4023,14 @@ body.is-stage-dragging .wv-cell webview {
   bottom: 14px !important;
   transform: translateX(-50%) !important;
   max-width: calc(100% - 24px) !important;
-  z-index: 999 !important;
+  z-index: 38 !important;
+}
+.multi-screen-menu {
+  z-index: 2500 !important;
+}
+.ai-drawer,
+.ai-agent-drawer {
+  z-index: 3200 !important;
 }
 #floatingDock.collapsed {
   left: auto !important;

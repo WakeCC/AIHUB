@@ -13,6 +13,7 @@
     nodeFilter: '',
     selectedRegions: [],
     assignPlatform: 'muse',
+    stickyRegion: false,
     expandedPlats: { muse: true },
   };
 
@@ -119,7 +120,19 @@
     const qLeft = pp.searchLeft.trim().toLowerCase();
     const filteredPools = pp.pools.filter((p) => !qLeft || p.name.toLowerCase().includes(qLeft));
     const filteredAccts = pp.accounts.filter((a) => !qLeft || a.name.toLowerCase().includes(qLeft) || (a.proxy || '').toLowerCase().includes(qLeft));
-    const curNodes = pool ? (pp.nodeTab === 'sub' ? (pool.subNodes || []) : (pool.manualNodes || [])) : [];
+    const basePort = Number(pool?.basePort) || 43001;
+    const subOffset = (pool?.subNodes || []).length;
+    const curNodes = pool
+      ? (pp.nodeTab === 'sub'
+          ? (pool.subNodes || []).map((n, origIdx) => ({ ...n, _origIdx: origIdx, _localPort: basePort + origIdx }))
+          : (pool.manualNodes || []).map((n, origIdx) => ({ ...n, _origIdx: origIdx, _localPort: basePort + subOffset + origIdx })))
+      : [];
+    const exitIpFreq = new Map();
+    for (const n of curNodes) {
+      if (n.enabled !== false && n.exitIp) {
+        exitIpFreq.set(n.exitIp, (exitIpFreq.get(n.exitIp) || 0) + 1);
+      }
+    }
     const regionCounts = new Map();
     for (const n of curNodes) {
       const reg = extractRegionLabel(n.name);
@@ -127,7 +140,15 @@
     }
     const regionList = Array.from(regionCounts.entries()).sort((a, b) => (a[0] === '其他' ? 1 : b[0] === '其他' ? -1 : b[1] - a[1]));
     const shownNodes = curNodes.filter((n) => matchNode(n));
-    const enabledCount = (pool?.subNodes || []).filter((n) => n.enabled !== false).length + (pool?.manualNodes || []).filter((n) => n.enabled !== false).length;
+    const enabledCount = (pool?.subNodes || []).filter((n) => n.enabled !== false && !n.localDead).length + (pool?.manualNodes || []).filter((n) => n.enabled !== false && !n.localDead).length;
+    const uniqueVerifiedIps = exitIpFreq.size;
+    const ipRule = typeof window.AIHUBGetIpAlertRule === 'function' ? window.AIHUBGetIpAlertRule() : { enabled: true, maxPerIp: 3 };
+    const museIpCounts = new Map();
+    for (const a of pp.accounts.filter((x) => x.platform === 'muse' && x.lastIp)) {
+      museIpCounts.set(a.lastIp, (museIpCounts.get(a.lastIp) || 0) + 1);
+    }
+    const maxSharedNow = museIpCounts.size ? Math.max(...museIpCounts.values()) : 0;
+    const collidingGroupsNow = Array.from(museIpCounts.values()).filter((c) => c > ipRule.maxPerIp).length;
     const isAiAgentAcct = (a) => a.platform === 'muse';
     const unassignedAllCount = pp.accounts.filter((a) => isAiAgentAcct(a) && !String(a.proxy || '').trim()).length;
     const unassignedPlatCount = (pp.assignPlatform === 'all' ? pp.accounts.filter(isAiAgentAcct) : pp.accounts.filter((a) => a.platform === pp.assignPlatform)).filter((a) => !String(a.proxy || '').trim()).length;
@@ -140,12 +161,14 @@
             <button id="ppBtnNewPoolTop" class="icon-btn" title="新建代理池">+</button>
           </div>
           <div class="pp-overview-card">
-            <div class="pp-ov-title">全局代理池</div>
-            <div class="pp-ov-sub">共 ${pp.pools.length} 个代理池 · 自动健康检查与轮询隔离</div>
-            <button id="ppBtnQuickAssignAll" class="btn-primary btn-xs" style="width:100%;">🎲 一键随机分配全部账号</button>
+            <div class="pp-ov-title">全局代理池 · 真出口去重防撞</div>
+            <div class="pp-ov-sub">
+              ${uniqueVerifiedIps ? `已验真 <strong>${uniqueVerifiedIps}</strong> 个独立出口 IP · ` : ''}当前单 IP 最多共用 <strong>${maxSharedNow || 0}</strong> 号${collidingGroupsNow ? ` · <span style="color:#ef4444;font-weight:700;">⚠️ ${collidingGroupsNow} 组超上限(>${ipRule.maxPerIp})</span>` : ' · <span style="color:#10b981;font-weight:700;">0 撞号超标</span>'}
+            </div>
+            <button id="ppBtnQuickAssignAll" class="btn-primary btn-xs" style="width:100%;">🎲 一键防撞随机重分全部账号</button>
             <div style="display:flex;gap:6px;margin-top:6px;">
-              <button id="ppBtnQuickFillUnassigned" class="btn-ghost btn-xs" style="flex:1;" title="已有 IP 的账号保持不动，只给还没配 IP 的账号随机补全">✨ 补全未分配 (${unassignedAllCount})</button>
-              <button id="ppBtnProbeAllIps" class="btn-ghost btn-xs" style="flex:1;" title="并发检测全部账号的真实出口 IP、地区与延迟">🌐 一键测 IP</button>
+              <button id="ppBtnQuickFillUnassigned" class="btn-ghost btn-xs" style="flex:1;" title="已有 IP 的账号保持不动，只给还没配 IP 的账号挑最空闲出口补全">✨ 补全未分配 (${unassignedAllCount})</button>
+              <button id="ppBtnProbeAllIps" class="btn-ghost btn-xs" style="flex:1;" title="并发检测全部账号的真实出口 IP、地区与延迟">🌐 一键测账号 IP</button>
             </div>
           </div>
           <div class="pp-pool-list">
@@ -260,9 +283,13 @@
                 <option value="all" ${pp.assignPlatform === 'all' ? 'selected' : ''}>全部账号 (${pp.accounts.length})</option>
                 ${pp.platforms.filter((pl) => !pl.isLocalDesktop).map((pl) => `<option value="${esc(pl.id)}" ${pp.assignPlatform === pl.id ? 'selected' : ''}>${esc(pl.name)} (${pp.accounts.filter((a) => a.platform === pl.id).length})</option>`).join('')}
               </select>
-              <button class="btn-ghost btn-xs" id="ppBtnTestSpeed">⚡ 测速</button>
-              <button class="btn-primary btn-xs" id="ppBtnAssignRandom" title="从已勾选的 ${enabledCount} 个节点中随机分配，避免撞 IP">🎲 随机分配节点</button>
-              <button class="btn-ghost btn-xs" id="ppBtnAssignMissing" title="已有 IP 的账号不动，只给没有 IP 的 ${unassignedPlatCount} 个账号随机补全">✨ 仅补全未分配 (${unassignedPlatCount})</button>
+              <button class="btn-ghost btn-xs" id="ppBtnTestSpeed" title="同时检测本地端口监听与节点连接延迟">⚡ 测速</button>
+              <button class="btn-ghost btn-xs" id="ppBtnVerifyExitIps" title="逐个探测代理节点真实落地出口 IP，自动识别并合并多入口同出口节点">🔍 验真出口去重</button>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;padding:0 4px;" title="勾选后在均衡不超载的前提下优先保留账号原本地区；不勾选则全池完全打乱均衡防撞重分">
+                <input type="checkbox" id="ppChkStickyReg" ${pp.stickyRegion ? 'checked' : ''} /> 保原地区
+              </label>
+              <button class="btn-primary btn-xs" id="ppBtnAssignRandom" title="自动过滤死端口并按真实出口 IP 去重最小负载均匀分配，彻底杜绝撞 IP">🎲 随机分配节点</button>
+              <button class="btn-ghost btn-xs" id="ppBtnAssignMissing" title="已有 IP 的账号不动，只给没有 IP 的 ${unassignedPlatCount} 个账号挑最空闲独立出口补全">✨ 仅补全未分配 (${unassignedPlatCount})</button>
               <button class="btn-ghost btn-xs" id="ppBtnAssignSeq">📌 顺序分配</button>
             </div>
           </div>
@@ -298,16 +325,19 @@
           </div>` : ''}
 
           <div class="pp-node-list">
-            ${shownNodes.length ? shownNodes.map((n, idx) => `
-              <label class="pp-node-item">
+            ${shownNodes.length ? shownNodes.map((n) => {
+              const dupCnt = n.exitIp ? (exitIpFreq.get(n.exitIp) || 0) : 0;
+              return `
+              <label class="pp-node-item" style="${n.localDead ? 'opacity:0.55;' : ''}">
                 <input type="checkbox" data-pp-node="${esc(n.id)}" ${n.enabled !== false ? 'checked' : ''} />
                 <span class="pp-proto-tag">${esc(n.protocol || 'PROXY')}</span>
                 <span class="pp-node-name">${esc(decodeNodeName(n.name))}</span>
-                <span class="pp-node-addr wb-mono">${esc(n.directProxy || `:${(Number(pool.basePort) || 43001) + idx} → ${n.server}:${n.port}`)}</span>
-                ${n.latencyMs !== null && n.latencyMs !== undefined ? `<span class="wb-badge ${n.latencyMs < 0 ? 'danger' : (n.latencyMs < 350 ? 'ok' : 'warn')}">${n.latencyMs < 0 ? '超时' : `${n.latencyMs}ms`}</span>` : ''}
+                <span class="pp-node-addr wb-mono">${esc(n.directProxy || `:${n._localPort} → ${n.server}:${n.port}`)}</span>
+                ${n.exitIp ? `<span class="wb-badge ${dupCnt > 1 ? 'warn' : 'info'} wb-mono" title="${dupCnt > 1 ? `有 ${dupCnt} 个节点共享此落地出口 IP，分配时已自动合并去重` : '已验真独立落地出口 IP'}">出口 ${esc(n.exitIp)}${dupCnt > 1 ? ` (${dupCnt}同出口)` : ''}</span>` : ''}
+                ${n.localDead ? '<span class="wb-badge danger" title="本地 Clash/Mihomo 未监听此端口，分配时将自动跳过">端口未监听</span>' : (n.latencyMs !== null && n.latencyMs !== undefined ? `<span class="wb-badge ${n.latencyMs < 0 ? 'danger' : (n.latencyMs < 350 ? 'ok' : 'warn')}">${n.latencyMs < 0 ? '超时' : `${n.latencyMs}ms`}</span>` : '')}
                 <button type="button" class="wb-room-del" data-pp-delnode="${esc(n.id)}" title="删除该节点">✕</button>
-              </label>
-            `).join('') : `<div class="wb-empty">${pp.nodeTab === 'sub' ? '粘贴上方订阅链接点「拉取解析」即可导入全部节点' : '在上方粘贴手动代理地址点「解析并加入」'}</div>`}
+              </label>`;
+            }).join('') : `<div class="wb-empty">${pp.nodeTab === 'sub' ? '粘贴上方订阅链接点「拉取解析」即可导入全部节点' : '在上方粘贴手动代理地址点「解析并加入」'}</div>`}
           </div>` : ''}
         </section>
       </div>
@@ -453,17 +483,44 @@
     });
 
     $('ppBtnTestSpeed')?.addEventListener('click', async () => {
-      const list = pool[nodeKey] || [];
+      syncPoolFields();
+      const baseP = Number(pool.basePort) || 43001;
+      const offset = pp.nodeTab === 'sub' ? 0 : (pool.subNodes?.length || 0);
+      const list = (pool[nodeKey] || []).map((n, idx) => ({ ...n, _origIdx: offset + idx }));
       if (!list.length) return toast('当前没有可测速节点');
-      toast(`⚡ 正在并发测速 ${list.length} 个节点...`);
-      const res = await window.musehub?.testProxyNodes?.(list);
+      toast(`⚡ 正在并发检测 ${list.length} 个节点的本地监听与连接延迟...`);
+      const res = await window.musehub?.testProxyNodes?.({ nodes: list, basePort: baseP });
       if (res?.ok && Array.isArray(res.results)) {
-        const map = new Map(res.results.map((r) => [r.id, r.latencyMs]));
-        list.forEach((n) => { if (map.has(n.id)) n.latencyMs = map.get(n.id); });
+        const map = new Map(res.results.map((r) => [r.id, r]));
+        (pool[nodeKey] || []).forEach((n) => {
+          const hit = map.get(n.id);
+          if (hit) {
+            n.latencyMs = hit.latencyMs;
+            n.localDead = hit.localListening === false;
+          }
+        });
         await persistPool(pool);
-        toast('✅ 节点测速完成');
+        const deadCnt = res.results.filter((r) => r.localListening === false).length;
+        toast(`✅ 测速完成${deadCnt ? `（已标记 ${deadCnt} 个本地未监听端口，分配时自动跳过）` : ''}`);
         render();
       }
+    });
+
+    $('ppBtnVerifyExitIps')?.addEventListener('click', async () => {
+      syncPoolFields();
+      await persistPool(pool);
+      const btn = $('ppBtnVerifyExitIps');
+      if (btn) { btn.disabled = true; btn.textContent = '🔍 探测中...'; }
+      toast('🔍 正在探测全部节点真实落地出口 IP 并识别重复出口...');
+      const res = await window.musehub?.probeProxyPoolExitIps?.(pool.id);
+      if (btn) { btn.disabled = false; btn.textContent = '🔍 验真出口去重'; }
+      if (!res?.ok) return toast(`探测失败: ${res?.error || '未知错误'}`);
+      toast(`✅ 验真完成：可用端口 ${res.reachable} 个 → 真实独立出口 IP ${res.uniqueIpCount} 个（合并同出口 ${res.duplicateMergedCount} 个 · 跳过未监听 ${res.deadLocal} 个）`);
+      render();
+    });
+
+    $('ppChkStickyReg')?.addEventListener('change', (e) => {
+      pp.stickyRegion = Boolean(e.target.checked);
     });
 
     $('ppAssignPlat')?.addEventListener('change', (e) => { pp.assignPlatform = e.target.value; render(); });
@@ -481,21 +538,27 @@
       const curList = pp.nodeTab === 'sub' ? (pool.subNodes || []) : (pool.manualNodes || []);
       const hasRegionFilter = pp.selectedRegions.length > 0 || Boolean(pp.nodeFilter.trim());
       const allowedNodeIds = hasRegionFilter ? curList.filter((n) => matchNode(n) && n.enabled !== false).map((n) => n.id) : null;
+      const alertRule = typeof window.AIHUBGetIpAlertRule === 'function' ? window.AIHUBGetIpAlertRule() : { maxPerIp: 3 };
+      toast(`🎲 正在验真出口 IP 并按最小负载防撞分配 ${targets.length} 个账号...`);
       const res = await window.musehub?.assignProxyPoolAccounts?.({
         poolId: pool.id,
         accountIds: targets.map((a) => a.id),
         mode,
         alignTz: pool.defaultTimezone !== '',
         allowedNodeIds,
-        stickyRegion: true,
+        stickyRegion: Boolean(pp.stickyRegion),
+        verifyExitIps: true,
+        maxPerIp: Number(alertRule.maxPerIp) || 3,
       });
       if (!res?.ok) return toast(`分配失败: ${res?.error || '未知错误'}`);
       await window.refreshState?.();
-      const extraInfo = [
-        res.kept ? `保留原在线IP ${res.kept}个` : '',
-        res.sameRegSwitched ? `同地区切换 ${res.sameRegSwitched}个` : '',
+      const details = [
+        res.uniqueIpCount ? `独立出口 ${res.uniqueIpCount} 个` : '',
+        res.maxLoadPerIp ? `单 IP 最多 ${res.maxLoadPerIp} 号` : '',
+        res.dupExitMerged ? `合并同出口 ${res.dupExitMerged} 个` : '',
+        res.deadLocalSkipped ? `跳过死端口 ${res.deadLocalSkipped} 个` : '',
       ].filter(Boolean).join(' · ');
-      toast(`✅ 已为 ${res.count} 个${onlyUnassigned ? '未分配' : ''}账号分配节点${extraInfo ? `（${extraInfo}）` : ''}`);
+      toast(`✅ 已防撞分配 ${res.count} 个${onlyUnassigned ? '未分配' : ''}账号${details ? `（${details}）` : ''}`);
       render();
     };
     $('ppBtnAssignByRegion')?.addEventListener('click', () => doAssign('random', false, false));

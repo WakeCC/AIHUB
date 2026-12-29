@@ -105,9 +105,39 @@
       ts: Date.now(),
     });
     try {
-      const res = await window.musehub.museNoiseSend({ accountId: acctId, prompt: fullPrompt });
-      const txt = res?.ok ? (res.reply || res.text || '（执行完毕）') : `执行失败：${res?.error || '请确认该号已登录'}`;
-      const media = extractMedia(txt, res);
+      const setItem = (patch) => {
+        const item = (msgsByGroup[grp.id] || []).find((x) => x.id === mid);
+        if (item) { Object.assign(item, patch); saveData(); render(); }
+      };
+      // 记录发送前的最后一条 Muse 回复作为基线，用于识别新回复
+      let baseBot = '';
+      try {
+        const h0 = await window.musehub?.museNoiseHistory?.({ accountId: acctId, limit: 6 });
+        const bots0 = (h0?.messages || []).filter((m) => m.role === 'bot' && (m.text || '').trim());
+        baseBot = bots0.length ? bots0[bots0.length - 1].text : '';
+      } catch {}
+      const res = await window.musehub.museNoiseSend({ accountId: acctId, text: fullPrompt });
+      if (!res?.ok) {
+        setItem({ text: `执行失败：${res?.error || '请确认该号已登录'}` });
+        return '';
+      }
+      setItem({ text: '📨 已送达 Muse，等待回复...' });
+      let reply = '';
+      let media = { imgs: [], vids: [] };
+      for (let i = 0; i < 15; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try {
+          const h = await window.musehub?.museNoiseHistory?.({ accountId: acctId, limit: 6 });
+          const bots = (h?.messages || []).filter((m) => m.role === 'bot' && (m.text || '').trim());
+          const last = bots.length ? bots[bots.length - 1] : null;
+          if (last && last.text !== baseBot) {
+            reply = last.text;
+            media = extractMedia(reply, last);
+            break;
+          }
+        } catch {}
+      }
+      const txt = reply || '（已发送，Muse 仍在生成，稍后重新进入群聊查看）';
       const item = (msgsByGroup[grp.id] || []).find((x) => x.id === mid);
       if (item) {
         item.text = txt;
@@ -116,7 +146,7 @@
         saveData();
         render();
       }
-      return res?.ok ? txt : '';
+      return reply;
     } catch (e) {
       const item = (msgsByGroup[grp.id] || []).find((x) => x.id === mid);
       if (item) { item.text = `通信异常：${e?.message || e}`; saveData(); render(); }
@@ -140,6 +170,54 @@
     });
     const data = await res.json();
     return data?.choices?.[0]?.message?.content || '';
+  }
+
+  // 真正把消息交给 Antigravity 桌面端（经 electron/antigravityBridge.js → agentapi → 会话 DB 取回复）
+  async function askAntigravityBrain(grp, brain, promptText) {
+    const convoKey = 'aihub_agy_convo_v1';
+    let map = {};
+    try { map = JSON.parse(localStorage.getItem(convoKey) || '{}') || {}; } catch {}
+    const mapKey = `${grp.id}::${brain.uid || brain.id || 'antigravity'}`;
+    const mid = 'agy_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    pushMsg(grp.id, {
+      id: mid,
+      role: 'bot',
+      acctId: 'antigravity',
+      senderName: brain.name || 'Antigravity',
+      roleLabel: '总负责人',
+      avatar: '../assets/icon.png',
+      text: '⚡ 已把消息交给 Antigravity（反重力桌面端），等待回复...',
+      imgs: [],
+      vids: [],
+      ts: Date.now(),
+    });
+    try {
+      const r = await window.musehub?.agyAgentChat?.({ conversationId: map[mapKey] || '', prompt: promptText, waitMs: 150000 });
+      const item = (msgsByGroup[grp.id] || []).find((x) => x.id === mid);
+      if (!r || !r.ok) {
+        const err = r?.error || '未知错误';
+        if (item) { item.text = `⚠️ 反重力桥接失败：${err}`; saveData(); render(); }
+        return { ok: false, error: err };
+      }
+      if (r.conversationId) {
+        map[mapKey] = r.conversationId;
+        try { localStorage.setItem(convoKey, JSON.stringify(map)); } catch {}
+      }
+      const media = extractMedia(r.reply || '', r);
+      if (item) {
+        item.text = r.reply || '（Antigravity 已响应）';
+        item.convoId = r.conversationId || '';
+        item.imgs = media.imgs;
+        item.vids = media.vids;
+        saveData();
+        render();
+      }
+      return { ok: true, reply: r.reply || '' };
+    } catch (e) {
+      const item = (msgsByGroup[grp.id] || []).find((x) => x.id === mid);
+      if (item) { item.text = `⚠️ 反重力桥接异常：${e?.message || e}`; saveData(); render(); }
+      return { ok: false, error: e?.message || String(e) };
+    }
   }
 
   async function handleSend() {
@@ -191,6 +269,14 @@
           await Promise.allSettled(subLines.map((sl, i) => askMuse(grp, targets[i % targets.length], sl)));
           return;
         }
+      }
+      // 2.5 桌面大脑 Antigravity：直接桥接到反重力桌面端对话（真·把反重力接进群聊）
+      const brainTag = `${brain.uid || ''} ${brain.id || ''} ${brain.name || ''}`;
+      const isAgyBrain = brain.kind === 'desktop' && /antigravity|反重力/i.test(brainTag);
+      if (isAgyBrain && typeof window.musehub?.agyAgentChat === 'function') {
+        const r = await askAntigravityBrain(grp, brain, text);
+        if (r.ok) return;
+        toast(`Antigravity 桥接失败：${r.error}，已回退 Muse 主控`);
       }
       // Fallback: Master Muse acts as commander or handoff notice for Antigravity MCP
       const master = museList.find((a) => a.isMaster) || museList[0];

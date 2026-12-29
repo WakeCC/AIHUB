@@ -31,3 +31,4 @@ preview-apple-themes.html
 .DS_Store
 Thumbs.db
 *.bak
+_tmp/

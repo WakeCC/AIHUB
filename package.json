@@ -1,7 +1,7 @@
 {
   "name": "muse-hub",
   "productName": "AIHUB",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "license": "MIT",
   "description": "AIHUB — Muse 多号管理 + AI 账号社交矩阵工具（独立指纹隔离、Muse 原生加密协议、多号共享技能仓库、10+ 浮窗一键排列、主控防撞车拆单与本地 SQLite 持久化）",
   "keywords": [

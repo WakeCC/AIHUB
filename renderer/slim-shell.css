@@ -54,6 +54,12 @@ body.slim-mode > .app-shell > .main {
   flex-direction: column;
   width: 100vw;
   height: 100vh;
+  /* Must be taken out of normal flow: .app-shell still occupies 100vh in slim mode,
+     so a static #slimRoot gets pushed one full screen below the viewport (black window). */
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 5;
   overflow: hidden;
   background: var(--sl-bg);
   color: var(--sl-text);

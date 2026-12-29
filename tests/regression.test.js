@@ -354,6 +354,82 @@ test('electron/main.js exposes muse:save-media-from-webview and window:popout-ac
     mainSrc.includes('window:popout-account'),
     "electron/main.js missing IPC handler 'window:popout-account'"
   );
+  assert(
+    mainSrc.includes('proxypool:probe-exit-ips'),
+    "electron/main.js missing IPC handler 'proxypool:probe-exit-ips'"
+  );
+  assert(
+    mainSrc.includes('buildResolvedPoolNodes') && mainSrc.includes('fisherYatesShuffle'),
+    'electron/main.js missing fixed-slot buildResolvedPoolNodes or fisherYatesShuffle anti-collision allocator'
+  );
+});
+
+test('Secondary modal window manager & drag-region hit-test shield are wired', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'renderer', 'styles.css'), 'utf8');
+  assert(html.includes('./modal-window-manager.js'), 'index.html must load modal-window-manager.js');
+  assert(css.includes('z-index: 90;') && css.includes('-webkit-app-region: no-drag !important;'), 'styles.css must keep popout drag bar below secondary modals');
+  assert(css.includes('z-index: 2147483000 !important;'), '.toast must have highest z-index above all modals');
+  assert(css.includes('z-index: 38 !important;'), '#floatingDock z-index must stay below menus, settings & modals');
+});
+
+test('OAuth popup window handler inherits webview account session & proxy', () => {
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  assert(
+    mainSrc.includes('overrideBrowserWindowOptions') && mainSrc.includes('session: contents.session'),
+    'electron/main.js setWindowOpenHandler must pass overrideBrowserWindowOptions.webPreferences.session = contents.session'
+  );
+});
+
+test('ConfigStore preserves custom platform on addAccount/batchAdd & preserves fingerprint seed + timezone on updateAccount', () => {
+  const { ConfigStore } = require(path.join(ROOT, 'electron', 'store.js'));
+  withTempDir((dir) => {
+    const st = new ConfigStore(dir);
+    try {
+      const { platform: gPlat } = st.addCustomPlatform({
+        name: '谷歌',
+        defaultUrl: 'https://www.google.com',
+        icon: 'G',
+        autoCreateAccount: false,
+      });
+      const created = st.addAccount({
+        platform: gPlat.id,
+        name: 'Google-Main',
+        url: 'https://www.google.com',
+        fingerprint: { timezone: 'America/New_York' },
+      });
+      assert.strictEqual(created.platform, gPlat.id, 'addAccount must preserve custom platform ID');
+      assert.strictEqual(created.fingerprint.timezone, 'America/New_York', 'Initial timezone must be America/New_York');
+      const origSeed = created.fingerprint.seed;
+      const origUa = created.fingerprint.userAgent;
+      assert(typeof origSeed === 'number' && origSeed > 0, 'Expected numeric fingerprint seed');
+
+      // Duplicate account name must be rejected to prevent accidental multi-click duplicates
+      assert.throws(() => {
+        st.addAccount({ platform: gPlat.id, name: 'Google-Main', url: 'https://www.google.com' });
+      }, /已存在/);
+
+      // Partial fingerprint update (modal save with only toggles + timezone) must NOT wipe seed/UA or reset timezone
+      const updated1 = st.updateAccount(created.id, {
+        fingerprint: { enabled: true, webrtcBlock: true, timezone: 'America/Los_Angeles' },
+      });
+      assert.strictEqual(updated1.fingerprint.seed, origSeed, 'updateAccount must preserve fingerprint.seed');
+      assert.strictEqual(updated1.fingerprint.userAgent, origUa, 'updateAccount must preserve fingerprint.userAgent');
+      assert.strictEqual(updated1.fingerprint.timezone, 'America/Los_Angeles', 'updateAccount must persist America/Los_Angeles');
+
+      // Non-preset IANA timezone (e.g. Geo-IP synced Asia/Seoul) must ALSO survive update & reload
+      const updated2 = st.updateAccount(created.id, {
+        fingerprint: { enabled: true, webrtcBlock: true, timezone: 'Asia/Seoul' },
+      });
+      assert.strictEqual(updated2.fingerprint.seed, origSeed);
+      assert.strictEqual(updated2.fingerprint.timezone, 'Asia/Seoul');
+
+      const batch = st.batchAddAccounts([{ platform: gPlat.id, name: 'Google-Batch-1' }]);
+      assert.strictEqual(batch.accounts[0].platform, gPlat.id, 'batchAddAccounts must preserve custom platform ID');
+    } finally {
+      st.close();
+    }
+  });
 });
 
 // ============================================================

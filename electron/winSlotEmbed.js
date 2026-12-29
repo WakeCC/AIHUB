@@ -9,8 +9,14 @@ const { spawn } = require('child_process');
 class WinSlotEmbedder {
   constructor() {
     this.proc = null;
-    this.docked = new Map(); // slotKey -> { keyword, exePath, x, y, w, h, visible }
+    this.docked = new Map(); // slotKey -> { keyword, exePath, x, y, w, h, visible, focus }
     this.ready = false;
+    this._pending = new Map();   // slotKey -> latest throttled dock payload
+    this._timers = new Map();    // slotKey -> throttle timer
+    this._lastSent = new Map();  // slotKey -> last sent payload signature
+    this._awaiting = 0;          // commands sent minus replies received
+    this._restartTimer = null;
+    this._disposing = false;
     if (process.platform === 'win32') this._ensureWorker();
   }
 
@@ -135,41 +141,150 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 }
 `;
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    this.proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+    const proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     });
+    this.proc = proc;
     this.ready = true;
-    this.proc.on('exit', () => { this.ready = false; this.proc = null; });
+    this._awaiting = 0;
+
+    // IMPORTANT: the worker prints one JSON line per command on stdout. Someone MUST drain
+    // that pipe — otherwise the 64KB pipe buffer fills up during drags (hundreds of move
+    // events), PowerShell blocks on Write-Output and the embedder silently stops docking.
+    let outBuf = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      outBuf += chunk;
+      let idx;
+      while ((idx = outBuf.indexOf('\n')) >= 0) {
+        outBuf = outBuf.slice(idx + 1);
+        if (this._awaiting > 0) this._awaiting -= 1;
+      }
+    });
+    proc.stdout.on('error', () => {});
+    proc.stdin.on('error', () => {});
+
+    const onDeath = () => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      this.ready = false;
+      this._awaiting = 0;
+      this._lastSent.clear();
+      if (this._disposing) return;
+      // Self-heal: respawn and re-apply every still-docked slot so embedded windows snap back.
+      if (this.docked.size) {
+        clearTimeout(this._restartTimer);
+        this._restartTimer = setTimeout(() => {
+          if (this.proc || this._disposing) return;
+          this._ensureWorker();
+          for (const [k, st] of this.docked) this._applyKey(k, st, true);
+        }, 400);
+      }
+    };
+    proc.on('exit', onDeath);
+    proc.on('error', onDeath);
   }
 
   send(payload) {
-    if (process.platform !== 'win32') return;
+    if (process.platform !== 'win32') return false;
     this._ensureWorker();
     try {
       this.proc?.stdin?.write(JSON.stringify({ ...payload, hostPid: process.pid }) + '\n');
-    } catch {}
+      this._awaiting += 1;
+    } catch {
+      return false;
+    }
+    // Watchdog: worker answers exactly one line per command. If replies stop arriving,
+    // recycle it (the exit handler respawns and re-docks).
+    if (this._awaiting > 64) {
+      try { this.proc?.kill(); } catch {}
+    }
+    return true;
+  }
+
+  _applyKey(key, st, immediate) {
+    const payload = {
+      action: 'dock',
+      key,
+      keyword: st.keyword || '',
+      exePath: st.exePath || '',
+      x: Math.round(Number(st.x) || 0),
+      y: Math.round(Number(st.y) || 0),
+      w: Math.max(240, Math.round(Number(st.w) || 640)),
+      h: Math.max(200, Math.round(Number(st.h) || 520)),
+      visible: st.visible !== false,
+      focus: Boolean(st.focus),
+    };
+    const flush = () => {
+      const sig = JSON.stringify(payload);
+      if (sig === this._lastSent.get(key)) return;
+      this._lastSent.set(key, sig);
+      this.send(payload);
+    };
+    if (immediate) {
+      const t = this._timers.get(key);
+      if (t) clearTimeout(t);
+      this._timers.delete(key);
+      this._pending.delete(key);
+      flush();
+      return;
+    }
+    // Coalesce bursts of move events: keep only the latest target per slot, ~60fps max.
+    this._pending.set(key, payload);
+    if (this._timers.has(key)) return;
+    const timer = setTimeout(() => {
+      this._timers.delete(key);
+      const next = this._pending.get(key);
+      this._pending.delete(key);
+      if (!next) return;
+      const sig = JSON.stringify(next);
+      if (sig === this._lastSent.get(key)) return;
+      this._lastSent.set(key, sig);
+      this.send(next);
+    }, 16);
+    this._timers.set(key, timer);
   }
 
   dockSlot({ key, keyword, exePath = '', x, y, w, h, visible = true, focus = false }) {
-    this.docked.set(key, { keyword, exePath, x, y, w, h, visible });
-    this.send({ action: 'dock', key, keyword, exePath, x: Math.round(x), y: Math.round(y), w: Math.max(240, Math.round(w)), h: Math.max(200, Math.round(h)), visible: Boolean(visible), focus: Boolean(focus) });
+    const k = String(key || 'pane1');
+    const st = { keyword, exePath, x, y, w, h, visible: Boolean(visible), focus: Boolean(focus) };
+    const prev = this.docked.get(k);
+    this.docked.set(k, st);
+    const visibilityChanged = !prev || prev.visible !== st.visible;
+    this._applyKey(k, st, visibilityChanged || focus || !prev);
     return { ok: true };
   }
 
   undockSlot(key) {
-    this.docked.delete(key);
-    this.send({ action: 'undock', key });
+    const k = String(key || 'pane1');
+    const t = this._timers.get(k);
+    if (t) clearTimeout(t);
+    this._timers.delete(k);
+    this._pending.delete(k);
+    this._lastSent.delete(k);
+    this.docked.delete(k);
+    this.send({ action: 'undock', key: k });
     return { ok: true };
   }
 
   hideAllTemporarily() {
     for (const [key, st] of this.docked.entries()) {
-      if (st.visible) this.send({ action: 'dock', key, ...st, visible: false });
+      if (st.visible) {
+        const next = { ...st, visible: false, focus: false };
+        this.docked.set(key, next);
+        this._applyKey(key, next, true);
+      }
     }
   }
 
   dispose() {
+    this._disposing = true;
+    clearTimeout(this._restartTimer);
+    for (const t of this._timers.values()) clearTimeout(t);
+    this._timers.clear();
+    this._pending.clear();
+    this.docked.clear();
     if (this.proc && !this.proc.killed) {
       try {
         this.send({ action: 'undock_all' });

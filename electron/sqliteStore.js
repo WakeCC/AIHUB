@@ -158,7 +158,7 @@ class SqliteStore {
       tasks,
     };
 
-    for (const k of ['mcp', 'security', 'desktopTargets', 'customPlatforms', 'templates']) {
+    for (const k of ['mcp', 'security', 'ai', 'desktopTargets', 'customPlatforms', 'templates']) {
       const v = this._getKv(k, undefined);
       if (v !== undefined) out[k] = v;
     }
@@ -212,7 +212,7 @@ class SqliteStore {
       const kvUpsert = this.db.prepare(
         'INSERT INTO kv_config (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at'
       );
-      for (const k of ['version', 'mcp', 'security', 'desktopTargets', 'customPlatforms', 'templates']) {
+      for (const k of ['version', 'mcp', 'security', 'ai', 'desktopTargets', 'customPlatforms', 'templates']) {
         if (data[k] !== undefined) {
           kvUpsert.run(k, JSON.stringify(data[k]), now);
         }

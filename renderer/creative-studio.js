@@ -86,7 +86,8 @@
 
     modal = document.createElement('div');
     modal.id = 'csCanvasModal';
-    modal.style.cssText = 'position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,0.45);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:18px;';
+    modal.dataset.mwTitle = `✨ 无限画布 · ${proj.name}`;
+    modal.style.cssText = 'position:fixed;inset:0;z-index:10300;background:rgba(15,23,42,0.45);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:18px;-webkit-app-region:no-drag;';
     document.body.appendChild(modal);
 
     // Ensure every node has canvas coordinates (x, y)
@@ -147,88 +148,121 @@
       svg.innerHTML = `<defs><marker id="csArrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#3b82f6" opacity="0.85"/></marker></defs>${paths}`;
     };
 
-    const draw = () => {
-      const museAccts = (window.state?.accounts || []).filter((a) => a.platform === 'muse');
-      modal.innerHTML = `
-        <div style="width:min(1260px,96vw);height:min(88vh,840px);background:var(--surface,#fff);color:var(--text,#0f172a);border-radius:18px;box-shadow:0 24px 64px rgba(15,23,42,0.28);display:flex;flex-direction:column;overflow:hidden;">
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid var(--border,rgba(148,163,184,0.2));gap:10px;background:var(--surface,#fff);">
-            <div style="display:flex;align-items:center;gap:10px;flex:1;">
-              <input id="csEditName" class="wb-input" type="text" value="${esc(proj.name)}" style="font-size:15px;font-weight:700;max-width:300px;" />
-              <span class="wb-badge info">无限画布 · ${nodes.length} 节点 · ${esc(proj.version || 'v1')}</span>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" id="csBtnAddNode" class="btn-ghost btn-xs">+ 加节点</button>
-              <button type="button" id="csBtnAutoLayout" class="btn-ghost btn-xs">⊞ 自动排版</button>
-              <button type="button" id="csBtnSaveProj" class="btn-ghost btn-xs">💾 保存</button>
-              <button type="button" id="csBtnRunProj" class="btn-primary btn-xs">▶ 一键串联运行</button>
-              <button type="button" id="csBtnCloseModal" class="btn-ghost btn-xs">✕ 关闭</button>
-            </div>
+    // Build persistent modal shell ONCE so live node updates NEVER replace the top bar or swallow clicks on — / ✕!
+    modal.innerHTML = `
+      <div id="csModalCard" style="width:min(1260px,96vw);height:min(88vh,840px);background:var(--surface,#fff);color:var(--text,#0f172a);border-radius:18px;box-shadow:0 24px 64px rgba(15,23,42,0.28);display:flex;flex-direction:column;overflow:hidden;-webkit-app-region:no-drag;">
+        <div id="csModalHdr" style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid var(--border,rgba(148,163,184,0.2));gap:10px;background:var(--surface,#fff);cursor:grab;user-select:none;">
+          <div style="display:flex;align-items:center;gap:10px;flex:1;">
+            <input id="csEditName" class="wb-input" type="text" value="${esc(proj.name)}" style="font-size:15px;font-weight:700;max-width:300px;" />
+            <span class="wb-badge info" id="csNodeCountBadge">无限画布 · ${nodes.length} 节点 · ${esc(proj.version || 'v1')}</span>
           </div>
-          <div id="csCanvasBoard" style="position:relative;flex:1;overflow:auto;background-color:var(--surface-2,#f8fafc);background-image:radial-gradient(rgba(100,116,139,0.24) 1.2px, transparent 1.2px);background-size:20px 20px;">
-            <div id="csCanvasInner" style="position:relative;min-width:1280px;min-height:760px;">
-              <svg id="csWireSvg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;"></svg>
-              ${nodes.length ? nodes.map((n, i) => `
-                <div class="cs-dag-node" data-cs-node="${i}" style="position:absolute;left:${n.x}px;top:${n.y}px;width:260px;background:var(--surface,#fff);border:1.5px solid ${n.status === 'running' ? '#f59e0b' : (n.status === 'done' ? '#10b981' : 'rgba(148,163,184,0.34)')};border-radius:14px;box-shadow:0 8px 22px rgba(15,23,42,0.08);overflow:hidden;">
-                  <div class="cs-dag-hdr" data-cs-drag="${i}" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;background:var(--surface-2,rgba(148,163,184,0.08));cursor:grab;user-select:none;">
-                    <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
-                      <span class="wb-badge muted" style="font-size:10px;">${i + 1}</span>
-                      <span>${kindIcon[n.kind] || '⚡'}</span>
-                      <input type="text" data-cs-title="${i}" value="${esc(n.title)}" style="border:none;background:transparent;font-weight:700;font-size:12.5px;color:var(--text,#0f172a);width:100%;outline:none;" />
-                    </div>
-                    <button type="button" class="wb-room-del" data-cs-delnode="${i}" title="删除节点">✕</button>
-                  </div>
-                  <div style="padding:10px;display:flex;flex-direction:column;gap:8px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                      <select class="wb-select" data-cs-kind="${i}" style="padding:2px 6px;font-size:11px;">
-                        ${Object.entries(kindLabel).map(([k, l]) => `<option value="${k}" ${n.kind === k ? 'selected' : ''}>${l}</option>`).join('')}
-                      </select>
-                      <span class="wb-badge ${n.status === 'done' ? 'ok' : (n.status === 'running' ? 'warn' : 'muted')}" style="font-size:10.5px;">${n.status === 'done' ? `✅ ${n.lastRunAt || '已派发'}` : (n.status === 'running' ? '⏳ 执行中' : '待执行')}</span>
-                    </div>
-                    <textarea class="wb-textarea" data-cs-prompt="${i}" rows="3" style="width:100%;font-size:12px;resize:vertical;" placeholder="输入该节点指令...">${esc(n.prompt || '')}</textarea>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <select class="wb-select" data-cs-acct="${i}" title="选择负责该节点的 Muse 账号" style="flex:1;padding:3px 6px;font-size:11px;">
-                        <option value="auto" ${(!n.accountId || n.accountId === 'auto') ? 'selected' : ''}>🤖 自动轮询分工</option>
-                        ${museAccts.map((a) => `<option value="${esc(a.id)}" ${n.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
-                      </select>
-                      <button type="button" class="btn-primary btn-xs" data-cs-runnode="${i}" style="padding:3px 10px;font-size:11px;flex-shrink:0;">▶ 运行</button>
-                    </div>
-                  </div>
-                  <div style="position:absolute;left:-5px;top:77px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #3b82f6;"></div>
-                  <div style="position:absolute;right:-5px;top:77px;width:10px;height:10px;border-radius:50%;background:#3b82f6;border:2px solid #fff;"></div>
-                </div>
-              `).join('') : '<div class="wb-empty" style="padding-top:160px;">当前为空白画布，点击右上角「+ 加节点」开始编排 DAG 节点工作流</div>'}
-            </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="csBtnAddNode" class="btn-ghost btn-xs">+ 加节点</button>
+            <button type="button" id="csBtnAutoLayout" class="btn-ghost btn-xs">⊞ 自动排版</button>
+            <button type="button" id="csBtnSaveProj" class="btn-ghost btn-xs">💾 保存</button>
+            <button type="button" id="csBtnRunProj" class="btn-primary btn-xs">▶ 一键串联运行</button>
+            <button type="button" id="csBtnMinModal" class="btn-ghost btn-xs" title="缩小到右下角（后台执行不中断）">− 缩小</button>
+            <button type="button" id="csBtnCloseModal" class="btn-ghost btn-xs" title="关闭画布 (Esc)">✕ 关闭</button>
           </div>
         </div>
+        <div id="csCanvasBoard" style="position:relative;flex:1;overflow:auto;background-color:var(--surface-2,#f8fafc);background-image:radial-gradient(rgba(100,116,139,0.24) 1.2px, transparent 1.2px);background-size:20px 20px;">
+          <div id="csCanvasInner" style="position:relative;min-width:1280px;min-height:760px;"></div>
+        </div>
+      </div>
+    `;
+
+    $('csBtnCloseModal')?.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      persist();
+      window.AIHUBModalWin?.clearMinimized?.('csCanvasModal');
+      modal.remove();
+      render();
+    });
+    $('csBtnMinModal')?.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      persist();
+      if (window.AIHUBModalWin?.minimizeElement) {
+        window.AIHUBModalWin.minimizeElement(modal, `✨ 画布 · ${proj.name}`);
+      } else {
+        modal.classList.add('hidden');
+      }
+    });
+    $('csBtnSaveProj')?.addEventListener('click', () => { persist(); toast('✅ 画布工作流已保存'); render(); });
+    $('csBtnAutoLayout')?.addEventListener('click', () => {
+      nodes.forEach((n, i) => { n.x = 60 + (i % 3) * 320; n.y = 70 + Math.floor(i / 3) * 240; });
+      persist(); draw();
+    });
+    $('csBtnAddNode')?.addEventListener('click', () => {
+      const i = nodes.length;
+      nodes.push({ key: `n${i + 1}`, kind: 'text', title: `新节点 ${i + 1}`, prompt: '', x: 60 + (i % 3) * 320, y: 70 + Math.floor(i / 3) * 240 });
+      persist(); draw();
+    });
+    $('csBtnRunProj')?.addEventListener('click', async () => {
+      persist();
+      if (!nodes.length) return toast('请先至少添加 1 个节点');
+      for (let i = 0; i < nodes.length; i++) {
+        await runSingleNode(i);
+        if (i < nodes.length - 1) await new Promise((r) => setTimeout(r, 2000));
+      }
+      toast(`✅ 工作流「${proj.name}」全部 ${nodes.length} 个节点已串联派发`);
+    });
+
+    const draw = () => {
+      const museAccts = (window.state?.accounts || []).filter((a) => a.platform === 'muse');
+      const badge = $('csNodeCountBadge');
+      if (badge) badge.textContent = `无限画布 · ${nodes.length} 节点 · ${proj.version || 'v1'}`;
+      const inner = modal.querySelector('#csCanvasInner');
+      if (!inner) return;
+      inner.innerHTML = `
+        <svg id="csWireSvg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;"></svg>
+        ${nodes.length ? nodes.map((n, i) => `
+          <div class="cs-dag-node" data-cs-node="${i}" style="position:absolute;left:${n.x}px;top:${n.y}px;width:260px;background:var(--surface,#fff);border:1.5px solid ${n.status === 'running' ? '#f59e0b' : (n.status === 'done' ? '#10b981' : 'rgba(148,163,184,0.34)')};border-radius:14px;box-shadow:0 8px 22px rgba(15,23,42,0.08);overflow:hidden;">
+            <div class="cs-dag-hdr" data-cs-drag="${i}" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;background:var(--surface-2,rgba(148,163,184,0.08));cursor:grab;user-select:none;">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
+                <span class="wb-badge muted" style="font-size:10px;">${i + 1}</span>
+                <span>${kindIcon[n.kind] || '⚡'}</span>
+                <input type="text" data-cs-title="${i}" value="${esc(n.title)}" style="border:none;background:transparent;font-weight:700;font-size:12.5px;color:var(--text,#0f172a);width:100%;outline:none;" />
+              </div>
+              <button type="button" class="wb-room-del" data-cs-delnode="${i}" title="删除节点">✕</button>
+            </div>
+            <div style="padding:10px;display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <select class="wb-select" data-cs-kind="${i}" style="padding:2px 6px;font-size:11px;">
+                  ${Object.entries(kindLabel).map(([k, l]) => `<option value="${k}" ${n.kind === k ? 'selected' : ''}>${l}</option>`).join('')}
+                </select>
+                <span class="wb-badge ${n.status === 'done' ? 'ok' : (n.status === 'running' ? 'warn' : 'muted')}" style="font-size:10.5px;">${n.status === 'done' ? `✅ ${n.lastRunAt || '已派发'}` : (n.status === 'running' ? '⏳ 执行中' : '待执行')}</span>
+              </div>
+              <textarea class="wb-textarea" data-cs-prompt="${i}" rows="3" style="width:100%;font-size:12px;resize:vertical;" placeholder="输入该节点指令...">${esc(n.prompt || '')}</textarea>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <select class="wb-select" data-cs-acct="${i}" title="选择负责该节点的 Muse 账号" style="flex:1;padding:3px 6px;font-size:11px;">
+                  <option value="auto" ${(!n.accountId || n.accountId === 'auto') ? 'selected' : ''}>🤖 自动轮询分工</option>
+                  ${museAccts.map((a) => `<option value="${esc(a.id)}" ${n.accountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+                </select>
+                <button type="button" class="btn-primary btn-xs" data-cs-runnode="${i}" style="padding:3px 10px;font-size:11px;flex-shrink:0;">▶ 运行</button>
+              </div>
+            </div>
+            <div style="position:absolute;left:-5px;top:77px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #3b82f6;"></div>
+            <div style="position:absolute;right:-5px;top:77px;width:10px;height:10px;border-radius:50%;background:#3b82f6;border:2px solid #fff;"></div>
+          </div>
+        `).join('') : '<div class="wb-empty" style="padding-top:160px;">当前为空白画布，点击右上角「+ 加节点」开始编排 DAG 节点工作流</div>'}
       `;
       drawWires();
 
-      $('csBtnCloseModal')?.addEventListener('click', () => { persist(); modal.remove(); render(); });
-      $('csBtnSaveProj')?.addEventListener('click', () => { persist(); toast('✅ 画布工作流已保存'); render(); });
-      $('csBtnAutoLayout')?.addEventListener('click', () => {
-        nodes.forEach((n, i) => { n.x = 60 + (i % 3) * 320; n.y = 70 + Math.floor(i / 3) * 240; });
-        persist(); draw();
-      });
-      $('csBtnAddNode')?.addEventListener('click', () => {
-        const i = nodes.length;
-        nodes.push({ key: `n${i + 1}`, kind: 'text', title: `新节点 ${i + 1}`, prompt: '', x: 60 + (i % 3) * 320, y: 70 + Math.floor(i / 3) * 240 });
-        persist(); draw();
-      });
-      modal.querySelectorAll('[data-cs-title]').forEach((el) => el.addEventListener('input', () => { nodes[Number(el.dataset.csTitle)].title = el.value; }));
-      modal.querySelectorAll('[data-cs-kind]').forEach((el) => el.addEventListener('change', () => { nodes[Number(el.dataset.csKind)].kind = el.value; persist(); draw(); }));
-      modal.querySelectorAll('[data-cs-acct]').forEach((el) => el.addEventListener('change', () => { nodes[Number(el.dataset.csAcct)].accountId = el.value; persist(); }));
-      modal.querySelectorAll('[data-cs-prompt]').forEach((el) => el.addEventListener('input', () => { nodes[Number(el.dataset.csPrompt)].prompt = el.value; }));
-      modal.querySelectorAll('[data-cs-delnode]').forEach((el) => el.addEventListener('click', () => { nodes.splice(Number(el.dataset.csDelnode), 1); persist(); draw(); }));
-      modal.querySelectorAll('[data-cs-runnode]').forEach((el) => el.addEventListener('click', () => runSingleNode(Number(el.dataset.csRunnode))));
+      inner.querySelectorAll('[data-cs-title]').forEach((el) => el.addEventListener('input', () => { nodes[Number(el.dataset.csTitle)].title = el.value; }));
+      inner.querySelectorAll('[data-cs-kind]').forEach((el) => el.addEventListener('change', () => { nodes[Number(el.dataset.csKind)].kind = el.value; persist(); draw(); }));
+      inner.querySelectorAll('[data-cs-acct]').forEach((el) => el.addEventListener('change', () => { nodes[Number(el.dataset.csAcct)].accountId = el.value; persist(); }));
+      inner.querySelectorAll('[data-cs-prompt]').forEach((el) => el.addEventListener('input', () => { nodes[Number(el.dataset.csPrompt)].prompt = el.value; }));
+      inner.querySelectorAll('[data-cs-delnode]').forEach((el) => el.addEventListener('click', () => { nodes.splice(Number(el.dataset.csDelnode), 1); persist(); draw(); }));
+      inner.querySelectorAll('[data-cs-runnode]').forEach((el) => el.addEventListener('click', () => runSingleNode(Number(el.dataset.csRunnode))));
 
       // Drag any DAG node freely across the dotted canvas while SVG wires follow live!
-      modal.querySelectorAll('[data-cs-drag]').forEach((hdr) => {
+      inner.querySelectorAll('[data-cs-drag]').forEach((hdr) => {
         hdr.addEventListener('mousedown', (ev) => {
           if (ev.target.closest('input, button, select')) return;
           ev.preventDefault();
           const idx = Number(hdr.dataset.csDrag);
           const n = nodes[idx];
-          const card = modal.querySelector(`.cs-dag-node[data-cs-node="${idx}"]`);
+          const card = inner.querySelector(`.cs-dag-node[data-cs-node="${idx}"]`);
           const sx = ev.clientX, sy = ev.clientY, ox = n.x, oy = n.y;
           hdr.style.cursor = 'grabbing';
           const onMove = (e) => {
@@ -246,16 +280,6 @@
           window.addEventListener('mousemove', onMove);
           window.addEventListener('mouseup', onUp);
         });
-      });
-
-      $('csBtnRunProj')?.addEventListener('click', async () => {
-        persist();
-        if (!nodes.length) return toast('请先至少添加 1 个节点');
-        for (let i = 0; i < nodes.length; i++) {
-          await runSingleNode(i);
-          if (i < nodes.length - 1) await new Promise((r) => setTimeout(r, 2000));
-        }
-        toast(`✅ 工作流「${proj.name}」全部 ${nodes.length} 个节点已串联派发`);
       });
     };
     draw();

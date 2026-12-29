@@ -75,11 +75,20 @@
     st.id = 'aihubContactsStyle';
     st.textContent = `
       #contactsChatOverlay {
-        position: fixed; inset: 48px 18px 24px 78px; z-index: 9500;
+        position: fixed; inset: 52px 20px 24px 78px; z-index: 10150;
         background: var(--surface, #faf7f1); color: var(--text, #1c1917);
         border: 1px solid var(--border-strong, rgba(28,25,23,0.14));
         border-radius: 18px; box-shadow: 0 24px 64px rgba(15,23,42,0.24);
         display: flex; flex-direction: column; overflow: hidden;
+        -webkit-app-region: no-drag;
+      }
+      #contactsChatOverlay.hidden, #contactsChatOverlay.is-mw-minimized {
+        display: none !important;
+      }
+      #contactsChatOverlay.is-cc-maximized {
+        inset: 44px 6px 6px 6px !important;
+        width: auto !important; height: auto !important;
+        transform: none !important;
       }
       #contactsChatOverlay.is-popout-full {
         inset: 0 !important; border-radius: 0 !important; border: none !important; box-shadow: none !important;
@@ -88,8 +97,20 @@
         height: 44px; flex-shrink: 0; padding: 0 14px;
         display: flex; align-items: center; justify-content: space-between;
         background: var(--surface-2, #f3efe6); border-bottom: 1px solid var(--hairline, rgba(28,25,23,0.08));
+        cursor: grab; user-select: none;
       }
-      #contactsChatOverlay.is-popout-full .cc-topbar { -webkit-app-region: drag; padding-right: 144px; }
+      .cc-topbar:active { cursor: grabbing; }
+      .cc-topbar .cc-win-btn {
+        width: 30px; height: 28px; border-radius: 8px;
+        border: 1px solid var(--border, rgba(28,25,23,0.14));
+        background: var(--surface, #fff); color: var(--text, #1c1917);
+        font-size: 13px; font-weight: 700; cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center;
+        -webkit-app-region: no-drag !important; pointer-events: auto !important;
+      }
+      .cc-topbar .cc-win-btn:hover { background: rgba(37,99,235,0.12); color: #2563eb; }
+      .cc-topbar .cc-win-btn.is-close:hover { background: #fee2e2; color: #dc2626; border-color: #fca5a5; }
+      #contactsChatOverlay.is-popout-full .cc-topbar { -webkit-app-region: drag; padding-right: 144px; cursor: default; }
       #contactsChatOverlay.is-popout-full .cc-topbar button { -webkit-app-region: no-drag; }
       .cc-body { flex: 1; min-height: 0; display: flex; }
       .cc-left { width: 268px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--hairline, rgba(28,25,23,0.08)); background: var(--surface, #fff); }
@@ -127,7 +148,7 @@
       .cc-at-menu { position: absolute; left: 56px; bottom: 64px; width: 250px; max-height: 220px; overflow-y: auto; background: var(--surface, #fff); border: 1px solid var(--border-strong, rgba(28,25,23,0.16)); border-radius: 12px; box-shadow: 0 14px 36px rgba(15,23,42,0.22); z-index: 9700; padding: 4px; }
       .cc-at-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; cursor: pointer; }
       .cc-at-item.is-sel, .cc-at-item:hover { background: rgba(217,70,47,0.12); color: #d9462f; font-weight: 700; }
-      .cc-picker-modal { position: fixed; inset: 0; z-index: 9800; background: rgba(15,23,42,0.48); display: flex; align-items: center; justify-content: center; padding: 20px; }
+      .cc-picker-modal { position: fixed; inset: 0; z-index: 10500; background: rgba(15,23,42,0.48); display: flex; align-items: center; justify-content: center; padding: 20px; -webkit-app-region: no-drag; }
       .cc-picker-card { width: 520px; max-width: 94vw; max-height: 82vh; background: var(--surface, #fff); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 22px 54px rgba(15,23,42,0.28); }
       .cc-picker-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; max-height: 48vh; }
       .cc-picker-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2, #f8f6f1); font-size: 12.5px; }
@@ -273,19 +294,43 @@
       ts: Date.now(),
     });
     try {
-      const res = await window.musehub.museNoiseSend({ accountId: acctId, prompt: finalPrompt });
-      const replyTxt = res?.ok ? (res.reply || res.text || '（已响应）') : `发送失败：${res?.error || '请确认该号已登录 Muse'}`;
-      const media = extractMediaFromText(replyTxt, res);
-      const item = (msgsByGroup[grp.id] || []).find((m) => m.id === placeholderId);
-      if (item) {
-        item.text = replyTxt;
-        item.imgs = media.imgs;
-        item.vids = media.vids;
-        saveStore();
-        renderChatArea();
-        renderLeftList();
+      const setItem = (patch) => {
+        const item = (msgsByGroup[grp.id] || []).find((m) => m.id === placeholderId);
+        if (item) { Object.assign(item, patch); saveStore(); renderChatArea(); renderLeftList(); }
+      };
+      let baseBot = '';
+      try {
+        const h0 = await window.musehub?.museNoiseHistory?.({ accountId: acctId, limit: 6 });
+        const bots0 = (h0?.messages || []).filter((m) => m.role === 'bot' && (m.text || '').trim());
+        baseBot = bots0.length ? bots0[bots0.length - 1].text : '';
+      } catch {}
+      const res = await window.musehub.museNoiseSend({ accountId: acctId, text: finalPrompt });
+      if (!res?.ok) {
+        setItem({ text: `发送失败：${res?.error || '请确认该号已登录 Muse'}` });
+        return '';
       }
-      return res?.ok ? replyTxt : '';
+      setItem({ text: '📨 已送达 Muse，等待回复...' });
+      let replyTxt = '';
+      let media = { imgs: [], vids: [] };
+      for (let i = 0; i < 15; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try {
+          const h = await window.musehub?.museNoiseHistory?.({ accountId: acctId, limit: 6 });
+          const bots = (h?.messages || []).filter((m) => m.role === 'bot' && (m.text || '').trim());
+          const last = bots.length ? bots[bots.length - 1] : null;
+          if (last && last.text !== baseBot) {
+            replyTxt = last.text;
+            media = extractMediaFromText(replyTxt, last);
+            break;
+          }
+        } catch {}
+      }
+      setItem({
+        text: replyTxt || '（已发送，Muse 仍在生成，稍后重新打开通讯录查看）',
+        imgs: media.imgs,
+        vids: media.vids,
+      });
+      return replyTxt;
     } catch (e) {
       const item = (msgsByGroup[grp.id] || []).find((m) => m.id === placeholderId);
       if (item) {
@@ -513,22 +558,26 @@
     const isFull = Boolean(opts.fullscreenPopout);
     if (modalEl) {
       modalEl.classList.toggle('is-popout-full', isFull);
-      modalEl.classList.remove('hidden');
+      modalEl.classList.remove('hidden', 'is-mw-minimized');
+      window.AIHUBModalWin?.clearMinimized?.('contactsChatOverlay');
       renderAll();
       return;
     }
     modalEl = document.createElement('div');
     modalEl.id = 'contactsChatOverlay';
+    modalEl.dataset.mwTitle = '👥 通讯录 · Muse 协议群聊';
     if (isFull) modalEl.classList.add('is-popout-full');
     modalEl.innerHTML = `
-      <div class="cc-topbar">
+      <div class="cc-topbar" id="ccTopDragBar">
         <div style="display:flex;align-items:center;gap:8px;">
           <strong style="font-size:14px;">👥 通讯录 · Muse 协议群聊</strong>
           <span style="font-size:11.5px;color:var(--muted);">按序排列 · 输入 @ 联想 · 角色分工 · 顺序接力</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
-          ${isFull ? '' : '<button type="button" class="icon-btn" id="ccPopoutWin" title="移出为软件外部独立窗口（可拖到副屏）">↗</button>'}
-          ${isFull ? '' : '<button type="button" class="icon-btn" id="ccCloseOverlay" title="关闭通讯录">✕</button>'}
+          ${isFull ? '' : '<button type="button" class="cc-win-btn" id="ccPopoutWin" title="移出为软件外部独立窗口（可拖到副屏）">↗</button>'}
+          ${isFull ? '' : '<button type="button" class="cc-win-btn" id="ccMinOverlay" title="缩小到右下角（后台群发继续运行不中断）">−</button>'}
+          ${isFull ? '' : '<button type="button" class="cc-win-btn" id="ccMaxOverlay" title="放大 / 还原窗口">⤢</button>'}
+          ${isFull ? '' : '<button type="button" class="cc-win-btn is-close" id="ccCloseOverlay" title="关闭通讯录 (Esc)">✕</button>'}
         </div>
       </div>
       <div class="cc-body">
@@ -558,7 +607,60 @@
     `;
     document.body.appendChild(modalEl);
 
-    modalEl.querySelector('#ccCloseOverlay')?.addEventListener('click', () => modalEl.classList.add('hidden'));
+    const doCloseContacts = (ev) => {
+      if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+      modalEl.classList.add('hidden');
+      modalEl.classList.remove('is-mw-minimized');
+      window.AIHUBModalWin?.clearMinimized?.('contactsChatOverlay');
+    };
+    const closeBtn = modalEl.querySelector('#ccCloseOverlay');
+    closeBtn?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    closeBtn?.addEventListener('click', doCloseContacts);
+
+    const minBtn = modalEl.querySelector('#ccMinOverlay');
+    minBtn?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    minBtn?.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      if (window.AIHUBModalWin?.minimizeElement) {
+        window.AIHUBModalWin.minimizeElement(modalEl, '👥 通讯录群聊');
+      } else {
+        modalEl.classList.add('hidden');
+      }
+    });
+
+    const maxBtn = modalEl.querySelector('#ccMaxOverlay');
+    maxBtn?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    maxBtn?.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      modalEl.classList.toggle('is-cc-maximized');
+      if (modalEl.classList.contains('is-cc-maximized')) {
+        modalEl.style.transform = '';
+      }
+    });
+
+    if (!isFull) {
+      let ccDx = 0, ccDy = 0;
+      const topBar = modalEl.querySelector('#ccTopDragBar');
+      topBar?.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('button, input')) return;
+        if (modalEl.classList.contains('is-cc-maximized')) return;
+        ev.preventDefault();
+        const sx = ev.clientX - ccDx, sy = ev.clientY - ccDy;
+        const onMove = (e) => {
+          ccDx = e.clientX - sx;
+          ccDy = e.clientY - sy;
+          modalEl.style.transform = `translate3d(${ccDx}px, ${ccDy}px, 0)`;
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    }
     modalEl.querySelector('#ccPopoutWin')?.addEventListener('click', async () => {
       if (typeof window.musehub?.popoutModule === 'function') {
         await window.musehub.popoutModule({ view: 'contacts', title: 'AIHUB · 通讯录群聊', width: 1120, height: 760 });

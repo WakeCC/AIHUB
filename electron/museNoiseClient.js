@@ -245,7 +245,7 @@ async function resolveEffectiveProxy(accountSession, explicitProxy) {
   if (explicitProxy && /^https?:\/\//i.test(explicitProxy)) return explicitProxy;
   try {
     const res = await accountSession.resolveProxy('https://muse.ai');
-    // Format: "PROXY 127.0.0.1:7897; DIRECT" or "HTTPS ..."
+    // Format: "PROXY 127.0.0.1:1080; DIRECT" or "HTTPS ..."
     const m = String(res || '').match(/PROXY\s+([^\s;]+)/i);
     if (m && m[1]) return `http://${m[1]}`;
   } catch {}
@@ -871,9 +871,11 @@ async function sendMusePromptDirect(accountId, accountSession, proxyUrlStr, prom
     client = await getOrConnectNoise(accountId, accountSession, proxyUrlStr, true);
   }
   if (onSubLine) client.onSubLine = onSubLine;
+  const promptTrim = String(promptText || '').trim();
+  if (!promptTrim) throw new Error('发送内容为空');
   const nodeId = crypto.randomUUID();
   const body = {
-    items: [{ type: 'text', text: String(promptText || '') }],
+    items: [{ type: 'text', text: promptTrim }],
     node_id: nodeId,
     capabilities: {},
   };

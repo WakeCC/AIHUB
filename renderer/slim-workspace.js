@@ -306,7 +306,12 @@
       wv.setAttribute('webpreferences', 'contextIsolation=no');
       if (appState.fpPreloadUrl) wv.setAttribute('preload', appState.fpPreloadUrl);
       wv.src = activeTab.data?.url || 'https://muse.ai';
-      wv.addEventListener('new-window', (ev) => { if (ev.url && /^https?:\/\//i.test(ev.url)) { try { wv.loadURL(ev.url); } catch {} } });
+      const isOAuthUrl = (u) => /accounts\.google\.com|\/gsi\/|appleid\.apple\.com|api\.twitter\.com\/oauth|api\.x\.com\/oauth|twitter\.com\/i\/oauth|x\.com\/i\/(?:oauth|flow)|facebook\.com\/.*oauth|login\.microsoftonline\.com|login\.live\.com|github\.com\/login\/oauth|discord\.com\/(?:api\/)?oauth2|auth0\.com|clerk\.|open\.weixin\.qq\.com|oauth2|\/oauth\/|\/sso\/|\/authorize\b|\/auth\/(?:google|apple|github|login|callback)/i.test(String(u || ''));
+      wv.addEventListener('new-window', (ev) => {
+        if (ev.url && /^https?:\/\//i.test(ev.url) && !isOAuthUrl(ev.url)) {
+          try { wv.loadURL(ev.url); } catch {}
+        }
+      });
       vpEl.appendChild(wv);
       webviewPool.set(activeTab.id, wv);
     } else if (wv.parentElement !== vpEl) {
@@ -333,6 +338,7 @@
             <span id="slBrainBadge">⚡ 指挥官在线</span>
           </div>
           <div class="sl-top-right">
+            <button type="button" class="sl-pill-btn" id="slBtnAi" title="内置 AI 管家：调用本地工具直接控号">🤖 AI 管家</button>
             <button type="button" class="sl-pill-btn" id="slBtnLayout">◫ 双屏</button>
             <button type="button" class="sl-pill-btn" id="slBtnProxy">🌐 代理池</button>
             <button type="button" class="sl-pill-btn" id="slBtnTheme">🎨 主题</button>
@@ -376,6 +382,9 @@
       root.querySelector('#slToggleSide')?.addEventListener('click', () => {
         root.querySelector('#slSidebar')?.classList.toggle('is-collapsed');
         setTimeout(() => syncDockedWindows(), 30);
+      });
+      root.querySelector('#slBtnAi')?.addEventListener('click', () => {
+        if (window.AIHUBAgentPanel?.toggle) window.AIHUBAgentPanel.toggle('slim');
       });
       root.querySelector('#slBtnLayout')?.addEventListener('click', () => {
         prefs.layout = prefs.layout === 'dual' ? 'single' : 'dual';
@@ -589,14 +598,26 @@
       appState = (await window.musehub?.getState?.()) || appState;
     } catch {}
     const ag = getCleanDesktopAgents()[0];
-    if (ag && !pane1Tabs.length) {
-      pane1Tabs.push({ id: `tab_${ag.uid}`, kind: 'desktop', title: `⚡ ${ag.name}`, data: ag });
+    if (!pane1Tabs.length) {
+      // Do NOT auto-open a desktop agent tab on boot: it makes syncDockedWindows()
+      // dock (and even launch) that external app's native window, which pops up
+      // Antigravity every time AIHUB starts. Open a Muse account instead; desktop
+      // agents stay available from the sidebar on demand.
       const m1 = sortMuse((appState.accounts || []).filter((a) => a.platform === 'muse'))[0];
-      if (m1) pane1Tabs.push({ id: `acct_${m1.id}`, kind: 'account', title: m1.name, data: m1 });
-      activePane1 = pane1Tabs[0].id;
+      if (m1) {
+        pane1Tabs.push({ id: `acct_${m1.id}`, kind: 'account', title: m1.name, data: m1 });
+        activePane1 = pane1Tabs[0].id;
+      }
+      void ag;
     }
     window.musehub?.onSlotHostBoundsChanged?.(() => syncDockedWindows());
     window.addEventListener('resize', () => syncDockedWindows());
+    // Classic view entry point back into the slim workspace. Without this, clicking
+    // 「经典版」was a one-way trip: it persists prefs.enabled=false and leaves no
+    // visible control to return, so the new workspace looked like it had vanished.
+    document.getElementById('btnBackToSlim')?.addEventListener('click', () => {
+      prefs.enabled = true; saveLocal(); renderWorkspace();
+    });
     renderWorkspace();
   }
 
@@ -604,6 +625,27 @@
     getActiveBrain,
     syncDockedWindows,
     openAddAgentModal,
+    async openAccount(accountId) {
+      let list = appState.accounts || [];
+      try {
+        const st = await window.musehub?.getState?.();
+        if (st && Array.isArray(st.accounts)) {
+          appState = st;
+          list = st.accounts;
+        }
+      } catch {}
+      const a = list.find((x) => x.id === accountId);
+      if (!a) return false;
+      openTab({ id: `acct_${a.id}`, kind: 'account', title: a.name, data: a }, focusedPane === 2 && prefs.layout === 'dual' ? 2 : 1);
+      return true;
+    },
+    async refresh() {
+      try {
+        const st = await window.musehub?.getState?.();
+        if (st && typeof st === 'object') appState = st;
+      } catch {}
+      renderWorkspace();
+    },
     enterSlim() { prefs.enabled = true; saveLocal(); renderWorkspace(); },
   };
 

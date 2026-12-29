@@ -102,6 +102,13 @@ function createDefaultConfig() {
       requireConfirmOnMcpDesktopHandoff: true,
       allowAutoSubmitFromMcp: false,
     },
+    ai: {
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: '',
+      model: 'deepseek-chat',
+      allowAutoSubmit: false,
+      maxSteps: 8,
+    },
     desktopTargets: [
       {
         id: 'antigravity',
@@ -151,6 +158,7 @@ class ConfigStore {
       ...(raw || {}),
       mcp: { ...def.mcp, ...((raw && raw.mcp) || {}) },
       security: { ...def.security, ...((raw && raw.security) || {}) },
+      ai: { ...def.ai, ...((raw && raw.ai) || {}) },
       accounts: Array.isArray(raw && raw.accounts) && raw.accounts.length ? raw.accounts : def.accounts,
       desktopTargets: Array.isArray(raw && raw.desktopTargets) && raw.desktopTargets.length ? raw.desktopTargets : def.desktopTargets,
       tasks: Array.isArray(raw && raw.tasks) ? raw.tasks : [],
@@ -280,9 +288,20 @@ class ConfigStore {
     }
   }
 
+  _getAllPlatforms() {
+    return [...PLATFORMS, ...(Array.isArray(this.data.customPlatforms) ? this.data.customPlatforms : [])];
+  }
+
+  _resolvePlatform(platformId, fallback = 'custom') {
+    const all = this._getAllPlatforms();
+    const hit = all.find((p) => p.id === platformId);
+    if (hit) return hit;
+    return fallback === 'muse' ? PLATFORMS[0] : PLATFORMS[PLATFORMS.length - 1];
+  }
+
   getAll() {
     return {
-      platforms: [...PLATFORMS, ...(Array.isArray(this.data.customPlatforms) ? this.data.customPlatforms : [])],
+      platforms: this._getAllPlatforms(),
       ...this.data,
     };
   }
@@ -377,7 +396,13 @@ class ConfigStore {
   }
 
   addAccount({ platform, name, url, proxy, note, isMaster, fingerprint }) {
-    const plat = PLATFORMS.find((p) => p.id === platform) || PLATFORMS[PLATFORMS.length - 1];
+    const plat = this._resolvePlatform(platform, 'custom');
+    const cleanName = (name || `${plat.name}-${this.data.accounts.filter((a) => a.platform === plat.id).length + 1}`).trim();
+    if (!cleanName) throw new Error('账号名称不能为空');
+    const dup = this.data.accounts.find(
+      (a) => String(a.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (dup) throw new Error(`账号名称「${cleanName}」已存在，请换一个名称`);
     const id = `acct_${plat.id}_${crypto.randomBytes(4).toString('hex')}`;
     if (isMaster) {
       this.data.accounts.forEach((a) => {
@@ -387,7 +412,7 @@ class ConfigStore {
     const acct = {
       id,
       platform: plat.id,
-      name: (name || `${plat.name}-${this.data.accounts.filter((a) => a.platform === plat.id).length + 1}`).trim(),
+      name: cleanName,
       url: (url || plat.defaultUrl).trim(),
       proxy: (proxy || '').trim(),
       isMaster: Boolean(isMaster),
@@ -403,20 +428,28 @@ class ConfigStore {
 
   batchAddAccounts(items = []) {
     const created = [];
+    const existingNames = new Set(this.data.accounts.map((a) => String(a.name || '').trim().toLowerCase()));
     for (const item of items) {
-      const plat = PLATFORMS.find((p) => p.id === item.platform) || PLATFORMS[0];
+      const plat = this._resolvePlatform(item.platform, 'muse');
+      let cleanName = String(item.name || `${plat.name}-${this.data.accounts.filter((a) => a.platform === plat.id).length + 1}`).trim();
+      if (existingNames.has(cleanName.toLowerCase())) {
+        let suffix = 2;
+        while (existingNames.has(`${cleanName}-${suffix}`.toLowerCase())) suffix++;
+        cleanName = `${cleanName}-${suffix}`;
+      }
+      existingNames.add(cleanName.toLowerCase());
       const id = `acct_${plat.id}_${crypto.randomBytes(4).toString('hex')}`;
       const acct = {
         id,
         platform: plat.id,
-        name: String(item.name || `${plat.name}-${this.data.accounts.filter((a) => a.platform === plat.id).length + 1}`).trim(),
+        name: cleanName,
         url: String(item.url || plat.defaultUrl).trim() || plat.defaultUrl,
         proxy: String(item.proxy || '').trim(),
         isMaster: false,
         note: String(item.note || '').trim(),
         quotaStatus: '正常',
         lastIp: '',
-        fingerprint: generateFingerprint(id),
+        fingerprint: generateFingerprint(id, item.fingerprint && typeof item.fingerprint === 'object' ? item.fingerprint : {}),
       };
       this.data.accounts.push(acct);
       created.push(acct);
@@ -441,16 +474,25 @@ class ConfigStore {
         if (a.platform === acct.platform) a.isMaster = false;
       });
     }
-    const allowed = ['name', 'url', 'proxy', 'note', 'quotaStatus', 'isMaster', 'lastIp', 'lastRegion', 'lastLatencyMs', 'avatar', 'quotaPct', 'quotaRemainText', 'proxyPoolId', 'fingerprint'];
+    // NOTE: intentionally excludes 'fingerprint' — the full fingerprint object is merged
+    // below so a partial patch (e.g. only toggles + timezone from the settings modal)
+    // never wipes seed / UA / GPU / screen and forces ensureFingerprint to regenerate
+    // with the default Asia/Shanghai timezone.
+    if (patch.platform !== undefined) {
+      acct.platform = this._resolvePlatform(patch.platform, 'custom').id;
+    }
+    const allowed = ['name', 'url', 'proxy', 'note', 'quotaStatus', 'isMaster', 'lastIp', 'lastRegion', 'lastLatencyMs', 'avatar', 'quotaPct', 'quotaRemainText', 'quotaResetText', 'proxyPoolId', 'proxyNodeName'];
     for (const k of allowed) {
       if (patch[k] !== undefined) {
         acct[k] = typeof patch[k] === 'string' ? patch[k].trim() : patch[k];
       }
     }
     if (patch.fingerprint && typeof patch.fingerprint === 'object') {
-      const prevTz = acct.fingerprint && acct.fingerprint.timezone;
-      const mergedFp = { ...(acct.fingerprint || {}), ...patch.fingerprint };
+      const prevFp = acct.fingerprint && typeof acct.fingerprint === 'object' ? acct.fingerprint : {};
+      const prevTz = prevFp.timezone;
+      const mergedFp = { ...prevFp, ...patch.fingerprint };
       if (patch.fingerprint.timezone && patch.fingerprint.timezone !== prevTz) {
+        if (patch.fingerprint.tzOffset === undefined) delete mergedFp.tzOffset;
         if (patch.fingerprint.languages === undefined) delete mergedFp.languages;
         if (patch.fingerprint.acceptLanguage === undefined) delete mergedFp.acceptLanguage;
       }
@@ -494,6 +536,18 @@ class ConfigStore {
     }
     this._save();
     return this.data.security;
+  }
+
+  updateAiConfig(patch = {}) {
+    if (!this.data.ai) this.data.ai = { baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat', allowAutoSubmit: false, maxSteps: 8 };
+    const ai = this.data.ai;
+    if (typeof patch.baseUrl === 'string') ai.baseUrl = patch.baseUrl.trim();
+    if (typeof patch.model === 'string') ai.model = patch.model.trim();
+    if (typeof patch.apiKey === 'string') ai.apiKey = patch.apiKey.trim();
+    if (patch.allowAutoSubmit !== undefined) ai.allowAutoSubmit = Boolean(patch.allowAutoSubmit);
+    if (patch.maxSteps !== undefined) ai.maxSteps = Math.max(1, Math.min(12, Number(patch.maxSteps) || 8));
+    this._save();
+    return ai;
   }
 
   rotateMcpToken() {

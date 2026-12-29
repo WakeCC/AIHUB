@@ -767,7 +767,19 @@ function renderAccounts() {
         ev.stopPropagation();
         const wasHidden = menu?.classList.contains('hidden');
         document.querySelectorAll('.acct-v2-menu').forEach((m) => m.classList.add('hidden'));
-        if (wasHidden) menu?.classList.remove('hidden');
+        if (wasHidden && menu) {
+          menu.classList.remove('hidden');
+          // Flip upward when there isn't enough room below inside the scrollable account list
+          const host = card.closest('.account-list');
+          if (host) {
+            const hr = host.getBoundingClientRect();
+            const cr = card.getBoundingClientRect();
+            const mr = menu.getBoundingClientRect();
+            const overflowBottom = mr.bottom > hr.bottom - 4;
+            const roomAbove = cr.top - hr.top;
+            menu.classList.toggle('up', overflowBottom && roomAbove > mr.height);
+          }
+        }
         return;
       }
       if (menu) menu.classList.add('hidden');
@@ -927,7 +939,7 @@ function openCellSubpage(entry, url) {
       subWv.executeJavaScript(`(() => {
         if (window.__aihubSubHooked) return;
         window.__aihubSubHooked = true;
-        const isOAuth = (u) => /accounts\\.google\\.com|appleid\\.apple\\.com|facebook\\.com\\/.*oauth|login\\.microsoftonline\\.com|github\\.com\\/login\\/oauth|oauth2|\\/oauth\\/|\\/sso\\//i.test(String(u || ''));
+        const isOAuth = (u) => /accounts\\.google\\.com|\\/gsi\\/|appleid\\.apple\\.com|api\\.twitter\\.com\\/oauth|api\\.x\\.com\\/oauth|twitter\\.com\\/i\\/oauth|x\\.com\\/i\\/(?:oauth|flow)|facebook\\.com\\/.*oauth|login\\.microsoftonline\\.com|login\\.live\\.com|github\\.com\\/login\\/oauth|discord\\.com\\/(?:api\\/)?oauth2|auth0\\.com|clerk\\.|open\\.weixin\\.qq\\.com|oauth2|\\/oauth\\/|\\/sso\\/|\\/authorize\\b|\\/auth\\/(?:google|apple|github|login|callback)/i.test(String(u || ''));
         const resolveHttp = (u) => {
           try {
             const abs = new URL(String(u || ''), window.location.href).href;
@@ -943,8 +955,13 @@ function openCellSubpage(entry, url) {
         }, true);
         const origOpen = window.open;
         window.open = function(u, n, s) {
+          const hasPopupSpecs = /\\b(width|height|popup)\\s*=/i.test(String(s || ''));
+          const hasNamedPopup = Boolean(n && !/^(_blank|_self|_parent|_top|new)$/i.test(String(n)));
           const abs = u && u !== 'about:blank' ? resolveHttp(u) : '';
-          if (abs && !isOAuth(abs)) { window.location.href = abs; return null; }
+          if (isOAuth(abs) || hasPopupSpecs || hasNamedPopup) {
+            return origOpen ? origOpen.call(window, u, n, s) : null;
+          }
+          if (abs) { window.location.href = abs; return null; }
           return origOpen ? origOpen.call(window, u, n, s) : null;
         };
       })();`).catch(() => {});
@@ -1151,7 +1168,7 @@ function ensureWebview(acct) {
       wv.executeJavaScript(`(() => {
         if (window.__aihubSameTabPatched) return;
         window.__aihubSameTabPatched = true;
-        const isOAuth = (u) => /accounts\\.google\\.com|appleid\\.apple\\.com|facebook\\.com\\/.*oauth|login\\.microsoftonline\\.com|github\\.com\\/login\\/oauth|oauth2|\\/oauth\\/|\\/sso\\//i.test(String(u || ''));
+        const isOAuth = (u) => /accounts\\.google\\.com|\\/gsi\\/|appleid\\.apple\\.com|api\\.twitter\\.com\\/oauth|api\\.x\\.com\\/oauth|twitter\\.com\\/i\\/oauth|x\\.com\\/i\\/(?:oauth|flow)|facebook\\.com\\/.*oauth|login\\.microsoftonline\\.com|login\\.live\\.com|github\\.com\\/login\\/oauth|discord\\.com\\/(?:api\\/)?oauth2|auth0\\.com|clerk\\.|open\\.weixin\\.qq\\.com|oauth2|\\/oauth\\/|\\/sso\\/|\\/authorize\\b|\\/auth\\/(?:google|apple|github|login|callback)/i.test(String(u || ''));
         const resolveHttp = (u) => {
           try {
             const abs = new URL(String(u || ''), window.location.href).href;
@@ -1180,24 +1197,36 @@ function ensureWebview(acct) {
         const origOpen = window.open;
         window.open = function(url, name, specs) {
           const sUrl = String(url || '').trim();
+          const hasPopupSpecs = /\\b(width|height|popup)\\s*=/i.test(String(specs || ''));
+          const hasNamedPopup = Boolean(name && !/^(_blank|_self|_parent|_top|new)$/i.test(String(name)));
+          // Always let native OAuth / popup windows open directly so window.opener & account session stay intact!
+          if (isOAuth(sUrl) || hasPopupSpecs || hasNamedPopup) {
+            return origOpen ? origOpen.call(window, url, name, specs) : null;
+          }
           if (sUrl && sUrl !== 'about:blank') {
             if (emitSubpage(sUrl)) return null;
             return origOpen ? origOpen.call(window, url, name, specs) : null;
           }
           // Handle blank window.open('', '_blank') followed by w.location.href = '...' (used by B站/小红书/抖音)
           let _loc = '';
+          const routeBlankNav = (v) => {
+            _loc = String(v || '');
+            if (!emitSubpage(_loc) && _loc && origOpen) {
+              origOpen.call(window, _loc, name, specs);
+            }
+          };
           const locProxy = {
             get href() { return _loc; },
-            set href(v) { _loc = String(v || ''); emitSubpage(_loc); },
-            assign(v) { _loc = String(v || ''); emitSubpage(_loc); },
-            replace(v) { _loc = String(v || ''); emitSubpage(_loc); },
+            set href(v) { routeBlankNav(v); },
+            assign(v) { routeBlankNav(v); },
+            replace(v) { routeBlankNav(v); },
           };
           return {
             closed: false,
             close() { this.closed = true; },
             focus() {},
             get location() { return locProxy; },
-            set location(v) { _loc = String(v || ''); emitSubpage(_loc); },
+            set location(v) { routeBlankNav(v); },
           };
         };
       })();`).catch(() => {});
@@ -3451,24 +3480,30 @@ function openAccountModal(acct = null) {
     const pools = Array.isArray(state.proxyPools) ? state.proxyPools : [];
     for (const pool of pools) {
       const basePort = Number(pool.basePort) || 43001;
-      const nodes = [
-        ...(pool.manualNodes || []).filter((n) => n.enabled !== false),
-        ...(pool.subNodes || []).filter((n) => n.enabled !== false),
-      ];
-      nodes.forEach((n, idx) => {
-        const addr = n.directProxy || `http://127.0.0.1:${basePort + idx}`;
+      const subAll = (pool.subNodes || []).map((n, origIdx) => ({
+        ...n,
+        _resolvedAddr: n.directProxy || `http://127.0.0.1:${basePort + origIdx}`,
+      }));
+      const manAll = (pool.manualNodes || []).map((n, origIdx) => ({
+        ...n,
+        _resolvedAddr: n.directProxy || `http://127.0.0.1:${basePort + subAll.length + origIdx}`,
+      }));
+      const nodes = [...manAll, ...subAll].filter((n) => n.enabled !== false && !n.localDead);
+      nodes.forEach((n) => {
+        const addr = n._resolvedAddr;
         const cleanName = String(n.name || '')
           .replace(/\\U([0-9a-fA-F]{8})/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
           .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
         const msTxt = (typeof n.latencyMs === 'number')
           ? (n.latencyMs < 0 ? '超时' : `${n.latencyMs}ms`)
           : '未测';
+        const exitTxt = n.exitIp ? ` · 出口:${n.exitIp}` : '';
         const owners = usedByMap.get(addr) || [];
         const ownerPrefix = owners.length ? `[已用:${owners.join('/')}] ` : '[空闲] ';
         const opt = document.createElement('option');
         opt.value = addr;
         opt.dataset.tz = n.regionTz || '';
-        opt.textContent = `${ownerPrefix}${cleanName} (${addr}) · ${msTxt}`;
+        opt.textContent = `${ownerPrefix}${cleanName} (${addr}${exitTxt}) · ${msTxt}`;
         if (selectedProxy && selectedProxy === addr) opt.selected = true;
         poolPick.appendChild(opt);
       });
@@ -3538,7 +3573,7 @@ function openAccountModal(acct = null) {
     $('modalAccountTitle').textContent = `编辑账号 · ${acct.name}`;
     $('editAccountId').value = acct.id;
     sel.value = acct.platform;
-    sel.disabled = true;
+    sel.disabled = false;
     $('acctName').value = acct.name;
     $('acctUrl').value = acct.url;
     $('acctProxy').value = acct.proxy || '';
@@ -3549,7 +3584,17 @@ function openAccountModal(acct = null) {
     const fp = acct.fingerprint || null;
     if ($('acctFpEnabled')) $('acctFpEnabled').checked = fp ? fp.enabled !== false : true;
     if ($('acctFpWebrtc')) $('acctFpWebrtc').checked = fp ? fp.webrtcBlock !== false : true;
-    if ($('acctFpTimezone')) $('acctFpTimezone').value = (fp && fp.timezone) || 'Asia/Shanghai';
+    const tzSelect = $('acctFpTimezone');
+    if (tzSelect) {
+      const targetTz = (fp && fp.timezone) || 'Asia/Shanghai';
+      if (!Array.from(tzSelect.options).some((o) => o.value === targetTz)) {
+        const dynOpt = document.createElement('option');
+        dynOpt.value = targetTz;
+        dynOpt.textContent = `${targetTz} (自定义/自动对齐)`;
+        tzSelect.appendChild(dynOpt);
+      }
+      tzSelect.value = targetTz;
+    }
     renderFpSummary(fp);
     if ($('btnRegenFp')) $('btnRegenFp').classList.remove('hidden');
     if ($('btnLaunchContainerFromModal')) $('btnLaunchContainerFromModal').classList.remove('hidden');
@@ -4154,6 +4199,8 @@ function bindEvents() {
   }
 
   $('btnSaveAccount').onclick = async () => {
+    const saveBtn = $('btnSaveAccount');
+    if (saveBtn && saveBtn.disabled) return;
     const id = $('editAccountId').value;
     const oldAcct = id ? getAccount(id) : null;
     const payload = {
@@ -4164,9 +4211,10 @@ function bindEvents() {
       note: $('acctNote').value.trim(),
       isMaster: $('acctIsMaster').checked,
     };
-    if (!payload.name) {
-      $('acctName').focus();
-      return showToast('⚠️ 账号名称不能为空');
+    if (!payload.name || !payload.url) {
+      if (!payload.name) $('acctName').focus();
+      else $('acctUrl').focus();
+      return showToast('⚠️ 账号名称和目标网址不能为空');
     }
     const dupAcct = (state.accounts || []).find(
       (a) => a.id !== id && String(a.name || '').trim().toLowerCase() === payload.name.toLowerCase()
@@ -4174,7 +4222,7 @@ function bindEvents() {
     if (dupAcct) {
       $('acctName').focus();
       $('acctName').select();
-      return showToast(`⚠️ 名称「${payload.name}」已被占用（${dupAcct.platform}），请换一个名称后再保存`);
+      return showToast(`⚠️ 名称「${payload.name}」已被占用（${getPlatformMeta(dupAcct.platform).name}），请换一个名称后再保存`);
     }
     if ($('acctFpEnabled') || $('acctFpWebrtc') || $('acctFpTimezone')) {
       payload.fingerprint = {
@@ -4183,29 +4231,47 @@ function bindEvents() {
         timezone: $('acctFpTimezone') ? $('acctFpTimezone').value : 'Asia/Shanghai',
       };
     }
-    if (!payload.name || !payload.url) {
-      showToast('账号名称和目标网址不能为空');
-      return;
-    }
-    if (id) {
-      await window.musehub.updateAccount(id, payload);
-      const entry = webviews.get(id);
-      if (entry) {
-        if (oldAcct && oldAcct.url !== payload.url) {
-          entry.wv.loadURL(payload.url);
+
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const closeAccountModalNow = () => {
+        if (typeof window.AIHUBModalWin?.closeModalElement === 'function') {
+          window.AIHUBModalWin.closeModalElement($('modalAccount'));
         } else {
-          entry.wv.reload();
+          $('modalAccount')?.classList.add('hidden');
         }
+      };
+
+      if (id) {
+        await window.musehub.updateAccount(id, payload);
+        closeAccountModalNow();
+        selectedPlatform = payload.platform || selectedPlatform;
+        const entry = webviews.get(id);
+        if (entry) {
+          if (oldAcct && oldAcct.url !== payload.url) {
+            try { entry.wv.loadURL(payload.url); } catch {}
+          } else {
+            try { entry.wv.reload(); } catch {}
+          }
+        }
+        await refreshState();
+        try { window.AIHUBSlim?.refresh?.(); } catch {}
+        showToast(`✅ 已更新 ${payload.name}（所属平台、代理与时区指纹已保存生效）`);
+      } else {
+        const created = await window.musehub.addAccount(payload);
+        // Close modal IMMEDIATELY upon save success so user never double-clicks or gets stuck!
+        closeAccountModalNow();
+        selectedPlatform = created.platform || payload.platform;
+        await refreshState();
+        try { activateAccount(created.id); } catch {}
+        try { window.AIHUBSlim?.refresh?.(); } catch {}
+        showToast(`✅ 已在「${getPlatformMeta(created.platform).name}」下创建账号 ${created.name}`);
       }
-      showToast(`已更新 ${payload.name}（代理、指纹与网址已生效）`);
-    } else {
-      const created = await window.musehub.addAccount(payload);
-      await refreshState();
-      activateAccount(created.id);
-      showToast(`已创建独立隔离账号 ${created.name}`);
+    } catch (err) {
+      showToast(`⚠️ 保存失败：${err?.message || err}`);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
     }
-    $('modalAccount').classList.add('hidden');
-    await refreshState();
   };
 
   $('btnDeleteAccount').onclick = async () => {
@@ -4724,7 +4790,12 @@ function bindEvents() {
   };
 
   // ===== Incoming MCP Orchestration & Monitor Commands =====
-  window.musehub.onMcpSwitchAccount(({ reqId, accountId }) => {
+  window.musehub.onMcpSwitchAccount(async ({ reqId, accountId }) => {
+    if (document.body.classList.contains('slim-mode') && typeof window.AIHUBSlim?.openAccount === 'function') {
+      const ok = await window.AIHUBSlim.openAccount(accountId);
+      window.musehub.replyToMain(reqId, ok ? { ok: true, activeAccountId: accountId } : { ok: false, error: `Account not found: ${accountId}` });
+      return;
+    }
     activateAccount(accountId);
     window.musehub.replyToMain(reqId, { ok: true, activeAccountId: accountId });
   });

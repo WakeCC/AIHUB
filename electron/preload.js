@@ -16,8 +16,11 @@ contextBridge.exposeInMainWorld('musehub', {
   deleteProxyPool: (id) => ipcRenderer.invoke('proxypool:delete', id),
   fetchProxySub: (url) => ipcRenderer.invoke('proxypool:fetch-sub', url),
   parseManualProxies: (rawText) => ipcRenderer.invoke('proxypool:parse-manual', rawText),
-  testProxyNodes: (nodes) => ipcRenderer.invoke('proxypool:test-nodes', nodes),
+  testProxyNodes: (payload) => ipcRenderer.invoke('proxypool:test-nodes', payload),
+  probeProxyPoolExitIps: (poolId) => ipcRenderer.invoke('proxypool:probe-exit-ips', { poolId }),
   assignProxyPoolAccounts: (payload) => ipcRenderer.invoke('proxypool:assign-accounts', payload),
+  minimizeCurrentWindow: () => ipcRenderer.invoke('window:minimize-self'),
+  closeCurrentWindow: () => ipcRenderer.invoke('window:close-self'),
   listLocalSkills: () => ipcRenderer.invoke('skills:list-local'),
   readLocalSkills: (skillFiles) => ipcRenderer.invoke('skills:read-local', skillFiles),
   openLocalSkillsDir: () => ipcRenderer.invoke('skills:open-dir'),
@@ -39,11 +42,15 @@ contextBridge.exposeInMainWorld('musehub', {
   dbSaveBlob: (payload) => ipcRenderer.invoke('db:save-blob', payload),
   dbLoadBlob: (payload) => ipcRenderer.invoke('db:load-blob', payload),
   aiChat: (payload) => ipcRenderer.invoke('ai:chat', payload),
+  aiPanelGetConfig: () => ipcRenderer.invoke('ai:panel-get-config'),
+  aiPanelSaveConfig: (patch) => ipcRenderer.invoke('ai:panel-save-config', patch),
+  aiPanelChat: (payload) => ipcRenderer.invoke('ai:panel-chat', payload),
   translateText: (payload) => ipcRenderer.invoke('translate:text', payload),
   fetchMuseQuotaDirect: (id) => ipcRenderer.invoke('muse:fetch-quota-direct', id),
   saveMuseMedia: (payload) => ipcRenderer.invoke('muse:save-media', payload),
   museNoiseHistory: (payload) => ipcRenderer.invoke('muse:noise-history', payload),
   museNoiseSend: (payload) => ipcRenderer.invoke('muse:noise-send', payload),
+  agyAgentChat: (payload) => ipcRenderer.invoke('agy:agent-chat', payload),
   onMuseNoiseEvent: (cb) => {
     const handler = (_ev, data) => cb(data);
     ipcRenderer.on('muse:noise-event', handler);

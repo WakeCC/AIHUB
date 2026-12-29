@@ -50,12 +50,51 @@ const MEM_POOL = [4, 8, 16];
 
 const LOCALE_PRESETS = {
   'Asia/Shanghai': { timezone: 'Asia/Shanghai', tzOffset: -480, languages: ['zh-CN', 'zh', 'en'], acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8' },
+  'Asia/Hong_Kong': { timezone: 'Asia/Hong_Kong', tzOffset: -480, languages: ['zh-HK', 'zh-TW', 'en'], acceptLanguage: 'zh-HK,zh-TW;q=0.9,en;q=0.8' },
+  'Asia/Taipei': { timezone: 'Asia/Taipei', tzOffset: -480, languages: ['zh-TW', 'zh', 'en'], acceptLanguage: 'zh-TW,zh;q=0.9,en;q=0.8' },
   'America/Los_Angeles': { timezone: 'America/Los_Angeles', tzOffset: 480, languages: ['en-US', 'en'], acceptLanguage: 'en-US,en;q=0.9' },
   'America/New_York': { timezone: 'America/New_York', tzOffset: 300, languages: ['en-US', 'en'], acceptLanguage: 'en-US,en;q=0.9' },
+  'America/Chicago': { timezone: 'America/Chicago', tzOffset: 360, languages: ['en-US', 'en'], acceptLanguage: 'en-US,en;q=0.9' },
   'Asia/Tokyo': { timezone: 'Asia/Tokyo', tzOffset: -540, languages: ['ja-JP', 'ja', 'en'], acceptLanguage: 'ja-JP,ja;q=0.9,en;q=0.8' },
+  'Asia/Seoul': { timezone: 'Asia/Seoul', tzOffset: -540, languages: ['ko-KR', 'ko', 'en'], acceptLanguage: 'ko-KR,ko;q=0.9,en;q=0.8' },
   'Europe/London': { timezone: 'Europe/London', tzOffset: 0, languages: ['en-GB', 'en'], acceptLanguage: 'en-GB,en;q=0.9' },
+  'Europe/Berlin': { timezone: 'Europe/Berlin', tzOffset: -60, languages: ['de-DE', 'de', 'en'], acceptLanguage: 'de-DE,de;q=0.9,en;q=0.8' },
+  'Europe/Paris': { timezone: 'Europe/Paris', tzOffset: -60, languages: ['fr-FR', 'fr', 'en'], acceptLanguage: 'fr-FR,fr;q=0.9,en;q=0.8' },
   'Asia/Singapore': { timezone: 'Asia/Singapore', tzOffset: -480, languages: ['en-SG', 'en', 'zh-CN'], acceptLanguage: 'en-SG,en;q=0.9,zh-CN;q=0.8' },
+  'Asia/Bangkok': { timezone: 'Asia/Bangkok', tzOffset: -420, languages: ['th-TH', 'th', 'en'], acceptLanguage: 'th-TH,th;q=0.9,en;q=0.8' },
+  'Asia/Ho_Chi_Minh': { timezone: 'Asia/Ho_Chi_Minh', tzOffset: -420, languages: ['vi-VN', 'vi', 'en'], acceptLanguage: 'vi-VN,vi;q=0.9,en;q=0.8' },
+  'Asia/Kuala_Lumpur': { timezone: 'Asia/Kuala_Lumpur', tzOffset: -480, languages: ['ms-MY', 'en'], acceptLanguage: 'ms-MY,en;q=0.9' },
+  'Australia/Sydney': { timezone: 'Australia/Sydney', tzOffset: -600, languages: ['en-AU', 'en'], acceptLanguage: 'en-AU,en;q=0.9' },
+  UTC: { timezone: 'UTC', tzOffset: 0, languages: ['en-US', 'en'], acceptLanguage: 'en-US,en;q=0.9' },
 };
+
+function computeDynamicTzOffset(tzName) {
+  try {
+    const now = new Date();
+    const utcDate = new Date(now.toLocaleString('en-US', { timeZone: 'UTC' }));
+    const tzDate = new Date(now.toLocaleString('en-US', { timeZone: tzName }));
+    return Math.round((utcDate.getTime() - tzDate.getTime()) / 60000);
+  } catch {
+    return null;
+  }
+}
+
+function resolveLocaleSpec(tzInput, curOffset) {
+  const tz = String(tzInput || '').trim();
+  if (tz && LOCALE_PRESETS[tz]) return LOCALE_PRESETS[tz];
+  if (tz) {
+    const dynOffset = computeDynamicTzOffset(tz);
+    if (dynOffset !== null) {
+      return {
+        timezone: tz,
+        tzOffset: typeof curOffset === 'number' ? curOffset : dynOffset,
+        languages: ['en-US', 'en'],
+        acceptLanguage: 'en-US,en;q=0.9',
+      };
+    }
+  }
+  return LOCALE_PRESETS['Asia/Shanghai'];
+}
 
 function hashSeed(str) {
   const h = crypto.createHash('sha256').update(String(str || 'default')).digest();
@@ -83,8 +122,7 @@ function generateFingerprint(seedKey, overrides = {}) {
   const uaObj = buildRealisticUa(rng);
   const gpuObj = uaObj.platform === 'MacIntel' ? GPU_POOL[GPU_POOL.length - 1] : pick(rng, GPU_POOL.slice(0, -1));
   const scr = pick(rng, SCREEN_POOL);
-  const tzKey = overrides.timezone && LOCALE_PRESETS[overrides.timezone] ? overrides.timezone : 'Asia/Shanghai';
-  const loc = LOCALE_PRESETS[tzKey];
+  const loc = resolveLocaleSpec(overrides.timezone, overrides.tzOffset);
 
   return {
     enabled: overrides.enabled !== false,
@@ -100,27 +138,28 @@ function generateFingerprint(seedKey, overrides = {}) {
     webglRenderer: overrides.webglRenderer || gpuObj.renderer,
     timezone: loc.timezone,
     tzOffset: loc.tzOffset,
-    languages: overrides.languages || loc.languages,
+    languages: Array.isArray(overrides.languages) && overrides.languages.length ? overrides.languages : loc.languages,
     acceptLanguage: overrides.acceptLanguage || loc.acceptLanguage,
   };
 }
 
 function ensureFingerprint(acct) {
   if (!acct) return null;
-  if (acct.fingerprint && typeof acct.fingerprint.seed === 'number' && acct.fingerprint.userAgent) {
-    const tzKey = acct.fingerprint.timezone && LOCALE_PRESETS[acct.fingerprint.timezone] ? acct.fingerprint.timezone : 'Asia/Shanghai';
-    const loc = LOCALE_PRESETS[tzKey];
+  const cur = acct.fingerprint && typeof acct.fingerprint === 'object' ? acct.fingerprint : {};
+  if (typeof cur.seed === 'number' && cur.userAgent) {
+    const loc = resolveLocaleSpec(cur.timezone, cur.tzOffset);
     acct.fingerprint = {
-      ...generateFingerprint(acct.id, { seed: acct.fingerprint.seed, timezone: tzKey }),
-      ...acct.fingerprint,
+      ...generateFingerprint(acct.id, { seed: cur.seed, timezone: loc.timezone }),
+      ...cur,
       timezone: loc.timezone,
       tzOffset: loc.tzOffset,
-      languages: Array.isArray(acct.fingerprint.languages) && acct.fingerprint.languages.length ? acct.fingerprint.languages : loc.languages,
-      acceptLanguage: acct.fingerprint.acceptLanguage || loc.acceptLanguage,
+      languages: Array.isArray(cur.languages) && cur.languages.length ? cur.languages : loc.languages,
+      acceptLanguage: cur.acceptLanguage || loc.acceptLanguage,
     };
     return acct.fingerprint;
   }
-  acct.fingerprint = generateFingerprint(acct.id);
+  // Preserve any partial fingerprint fields (especially timezone / enabled / webrtcBlock) when generating seed!
+  acct.fingerprint = generateFingerprint(acct.id, cur);
   return acct.fingerprint;
 }
 

@@ -8,12 +8,14 @@ const { app, BrowserWindow, ipcMain, session, net, dialog, shell, clipboard, saf
 const { ConfigStore } = require('./store');
 const { ensureFingerprint, LOCALE_PRESETS } = require('./fingerprint');
 const { fetchSubscription, parseSubscriptionText, tcpPing } = require('./proxyPool');
-const { LocalMcpServer } = require('./mcpServer');
+const { LocalMcpServer, TOOL_DEFINITIONS } = require('./mcpServer');
+const { runAiAgent } = require('./aiAgent');
 const { listVisibleWindows, handoffToDesktopWindow, launchOrFocusDesktopApp } = require('./desktopBridge');
 const { WinSlotEmbedder } = require('./winSlotEmbed');
 let slotEmbedder = null;
 const { fetchMuseQuotaDirect, saveMediaToDownloadsAndReveal } = require('./museProtocol');
 const { fetchMuseHistoryDirect, sendMusePromptDirect } = require('./museNoiseClient');
+const { agyAgentChat } = require('./antigravityBridge');
 
 // Support custom userData directory on another drive (e.g. D:\MuseHubData) via bootstrap pointer file
 const DEFAULT_USER_DATA_DIR = path.join(app.getPath('appData'), 'muse-hub');
@@ -456,48 +458,61 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // Route normal target="_blank" / window.open() links into an in-cell subpage overlay so the original feed stays intact!
-  mainWindow.webContents.on('did-attach-webview', (_ev, webContents) => {
-    webContents.setWindowOpenHandler(({ url }) => {
-      if (!url || !/^https?:\/\//i.test(url)) return { action: 'deny' };
-      const isOAuth = /accounts\.google\.com|appleid\.apple\.com|facebook\.com\/.*oauth|login\.microsoftonline\.com|github\.com\/login\/oauth|oauth2|\/oauth\/|\/sso\//i.test(url);
-      if (isOAuth) return { action: 'allow' };
-      try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('webview:open-subpage', { webContentsId: webContents.id, url });
-        } else {
-          webContents.loadURL(url);
-        }
-      } catch {}
-      return { action: 'deny' };
-    });
-  });
+  const OAUTH_POPUP_RE = /accounts\.google\.com|\/gsi\/|appleid\.apple\.com|api\.twitter\.com\/oauth|api\.x\.com\/oauth|twitter\.com\/i\/oauth|x\.com\/i\/(?:oauth|flow)|facebook\.com\/.*oauth|login\.microsoftonline\.com|login\.live\.com|github\.com\/login\/oauth|discord\.com\/(?:api\/)?oauth2|auth0\.com|clerk\.|open\.weixin\.qq\.com|oauth2|\/oauth\/|\/sso\/|\/authorize\b|\/auth\/(?:google|apple|github|login|callback)/i;
 
-  // Ensure every attached webview inherits its account's fingerprint UA & WebRTC IP leak policy
+  function isOAuthOrPopupRequest({ url = '', frameName = '', features = '' } = {}) {
+    const u = String(url || '').trim();
+    if (OAUTH_POPUP_RE.test(u)) return true;
+    const hasPopupSpecs = /\b(width|height|popup)\s*=/i.test(String(features || ''));
+    const hasNamedPopup = Boolean(frameName && !/^(_blank|_self|_parent|_top|new)$/i.test(String(frameName)));
+    if ((!u || u === 'about:blank') && (hasPopupSpecs || hasNamedPopup)) return true;
+    return false;
+  }
+
+  // Ensure every attached webview inherits its account's fingerprint UA, WebRTC IP leak policy & isolated OAuth popup session!
   app.on('web-contents-created', (_ev, contents) => {
     if (contents.getType() === 'webview') {
+      let resolvedUa = getCleanChromeUA();
+      let blockWebrtc = true;
       try {
         const acct = (store && store.data && store.data.accounts || []).find(
           (a) => session.fromPartition(`persist:${a.id}`) === contents.session
         );
         const fp = acct ? ensureFingerprint(acct) : null;
         if (fp && fp.enabled !== false) {
-          if (fp.userAgent) contents.setUserAgent(fp.userAgent);
-          if (fp.webrtcBlock !== false && typeof contents.setWebRTCIPHandlingPolicy === 'function') {
-            contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-          }
-        } else {
-          contents.setUserAgent(getCleanChromeUA());
+          if (fp.userAgent) resolvedUa = fp.userAgent;
+          blockWebrtc = fp.webrtcBlock !== false;
         }
-      } catch {
-        contents.setUserAgent(getCleanChromeUA());
+      } catch {}
+      contents.setUserAgent(resolvedUa);
+      if (blockWebrtc && typeof contents.setWebRTCIPHandlingPolicy === 'function') {
+        try { contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch {}
       }
 
-      // Route normal target="_blank" / window.open() links into an in-cell subpage overlay
-      contents.setWindowOpenHandler(({ url }) => {
+      // Allow OAuth login popups (Google / Apple / X / GitHub / etc.) INHERITING the exact account session & proxy!
+      contents.setWindowOpenHandler((details) => {
+        const { url, frameName, features } = details || {};
+        if (isOAuthOrPopupRequest({ url, frameName, features })) {
+          const hostWin = BrowserWindow.fromWebContents(contents.hostWebContents || contents) || mainWindow || undefined;
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 540,
+              height: 720,
+              autoHideMenuBar: true,
+              title: '安全登录授权 — AIHUB 独立隔离会话',
+              icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
+              parent: hostWin,
+              webPreferences: {
+                session: contents.session,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+              },
+            },
+          };
+        }
         if (!url || !/^https?:\/\//i.test(url)) return { action: 'deny' };
-        const isOAuth = /accounts\.google\.com|appleid\.apple\.com|facebook\.com\/.*oauth|login\.microsoftonline\.com|github\.com\/login\/oauth|oauth2|\/oauth\/|\/sso\//i.test(url);
-        if (isOAuth) return { action: 'allow' };
         try {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('webview:open-subpage', { webContentsId: contents.id, url });
@@ -506,6 +521,17 @@ function createWindow() {
           }
         } catch {}
         return { action: 'deny' };
+      });
+
+      // Ensure OAuth popup child window keeps clean Chrome UA (no "Electron/xx") & WebRTC policy on the shared account session
+      contents.on('did-create-window', (childWin) => {
+        try {
+          if (!childWin || childWin.isDestroyed()) return;
+          childWin.webContents.setUserAgent(contents.getUserAgent() || resolvedUa);
+          if (blockWebrtc && typeof childWin.webContents.setWebRTCIPHandlingPolicy === 'function') {
+            childWin.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+          }
+        } catch {}
       });
 
       // Native right-click context menu for images, videos, links & text in all webviews
@@ -686,6 +712,88 @@ app.whenReady().then(async () => {
     await mcpServer.start();
   }
 
+  // ===== Built-in AI Agent tool bridge =====
+  // Reuses the same tool implementations as the MCP server, but auto-submit gating is decided
+  // by the in-app AI settings (ai.allowAutoSubmit) OR the external MCP security switch.
+  const executeAiTool = async (name, args = {}) => {
+    const internalAuto = Boolean(store.data.ai && store.data.ai.allowAutoSubmit);
+    const autoOk = Boolean(args && args.autoSubmit) && (internalAuto || Boolean(store.data.security.allowAutoSubmitFromMcp));
+
+    if (name === 'send_prompt') {
+      const acct = store.getAccount(args.accountId);
+      if (!acct) throw new Error(`Account not found: ${args.accountId}`);
+      const text = String(args.text || '');
+      if (!text.trim()) throw new Error('发送内容为空');
+      return invokeRendererCommand('mcp:send-prompt', { accountId: args.accountId, text, autoSubmit: autoOk }, 45000);
+    }
+    if (name === 'broadcast_prompt') {
+      const ids = Array.isArray(args.accountIds) ? args.accountIds : [];
+      if (!ids.length) return { ok: false, error: 'accountIds 不能为空' };
+      const text = String(args.text || '');
+      if (!text.trim()) return { ok: false, error: '发送内容为空' };
+      const results = [];
+      for (const id of ids) {
+        if (!store.getAccount(id)) {
+          results.push({ accountId: id, ok: false, error: 'Account not found' });
+          continue;
+        }
+        const r = await invokeRendererCommand('mcp:send-prompt', { accountId: id, text, autoSubmit: autoOk }, 45000);
+        results.push({ accountId: id, ...r });
+      }
+      return { ok: results.some((r) => r.ok), autoSubmit: autoOk, results };
+    }
+    if (name === 'sync_awareness_to_muses') {
+      return invokeRendererCommand('mcp:sync-awareness', {
+        accountIds: Array.isArray(args.accountIds) ? args.accountIds : [],
+        autoSubmit: autoOk,
+      }, 60000);
+    }
+    return mcpServer.callTool(name, args);
+  };
+
+  let aiAgentBusy = false;
+
+  ipcMain.handle('ai:panel-get-config', () => {
+    const ai = store.data.ai || {};
+    return {
+      ok: true,
+      config: {
+        baseUrl: ai.baseUrl || '',
+        model: ai.model || '',
+        apiKey: ai.apiKey || '',
+        allowAutoSubmit: Boolean(ai.allowAutoSubmit),
+        maxSteps: Number(ai.maxSteps) || 8,
+        externalAutoSubmitAllowed: Boolean(store.data.security && store.data.security.allowAutoSubmitFromMcp),
+      },
+    };
+  });
+
+  ipcMain.handle('ai:panel-save-config', (_ev, patch = {}) => {
+    try {
+      const saved = store.updateAiConfig(patch || {});
+      return { ok: true, config: saved };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('ai:panel-chat', async (_ev, payload = {}) => {
+    if (aiAgentBusy) return { ok: false, error: '上一条指令仍在执行中，请稍候…' };
+    aiAgentBusy = true;
+    try {
+      return await runAiAgent({
+        store,
+        toolDefs: TOOL_DEFINITIONS,
+        callTool: executeAiTool,
+        messages: payload.messages,
+      });
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    } finally {
+      aiAgentBusy = false;
+    }
+  });
+
   // ===== Tier 1 Fingerprint Sync IPC + Tier 2 Independent Chromium Container + Local Skills =====
   ipcMain.on('fp:get-for-current-webview', (ev) => {
     try {
@@ -796,6 +904,97 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('platform:delete-custom', (_ev, id) => ({ ok: store.deleteCustomPlatform(id) }));
 
+  // Helper: deterministic fixed port mapping using original slot index (never shifts when earlier nodes are unchecked!)
+  function buildResolvedPoolNodes(pool) {
+    const basePort = Number(pool?.basePort) || 43001;
+    const subList = (pool?.subNodes || []).map((n, origIdx) => ({
+      ...n,
+      _source: 'sub',
+      _origIdx: origIdx,
+      resolvedProxy: n.directProxy || `http://127.0.0.1:${basePort + origIdx}`,
+    }));
+    const manOffset = subList.length;
+    const manList = (pool?.manualNodes || []).map((n, origIdx) => ({
+      ...n,
+      _source: 'manual',
+      _origIdx: origIdx,
+      resolvedProxy: n.directProxy || `http://127.0.0.1:${basePort + manOffset + origIdx}`,
+    }));
+    return [...manList, ...subList];
+  }
+
+  function extractLocalLoopbackPort(proxyUrl) {
+    const m = String(proxyUrl || '').trim().match(/^(?:[a-z0-9]+:\/\/)?(?:[^@]+@)?(127\.0\.0\.1|localhost):(\d{2,5})$/i);
+    return m ? Number(m[2]) : 0;
+  }
+
+  function fisherYatesShuffle(items) {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(0, i + 1);
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  async function probeRawProxyExitIp(proxyRaw, timeoutMs = 4200) {
+    const part = `temp-pool-ip-${crypto.randomBytes(5).toString('hex')}`;
+    const sess = session.fromPartition(part, { cache: false });
+    const parsed = parseProxyInput(proxyRaw);
+    if (parsed.auth) proxyAuthMap.set(part, parsed.auth);
+    try {
+      sess.setUserAgent(getCleanChromeUA());
+      if (parsed.mode === 'system') await sess.setProxy({ mode: 'system' });
+      else if (parsed.mode === 'direct') await sess.setProxy({ mode: 'direct' });
+      else await sess.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: '<local>' });
+
+      const endpoints = [
+        { url: 'https://api.ipify.org?format=json', json: true },
+        { url: 'https://checkip.amazonaws.com', json: false },
+      ];
+      for (const ep of endpoints) {
+        try {
+          const t0 = Date.now();
+          const ip = await new Promise((resolve, reject) => {
+            let settled = false;
+            let body = '';
+            let req;
+            const finish = (fn, val) => { if (settled) return; settled = true; clearTimeout(timer); fn(val); };
+            const timer = setTimeout(() => { try { req?.abort(); } catch {} finish(reject, new Error('timeout')); }, timeoutMs);
+            try {
+              req = net.request({ method: 'GET', url: ep.url, session: sess });
+              req.on('response', (res) => {
+                if (res.statusCode < 200 || res.statusCode >= 300) {
+                  res.on('data', () => {});
+                  res.on('end', () => finish(reject, new Error(`HTTP ${res.statusCode}`)));
+                  return;
+                }
+                res.on('data', (c) => { body += c.toString('utf-8'); });
+                res.on('error', (e) => finish(reject, e));
+                res.on('end', () => {
+                  try {
+                    const val = ep.json ? JSON.parse(body).ip : body.trim();
+                    if (!val || typeof val !== 'string') throw new Error('empty ip');
+                    finish(resolve, val.trim());
+                  } catch (e) { finish(reject, e); }
+                });
+              });
+              req.on('error', (e) => finish(reject, e));
+              req.end();
+            } catch (e) { finish(reject, e); }
+          });
+          return { ok: true, ip, latencyMs: Math.max(1, Date.now() - t0) };
+        } catch {}
+      }
+      return { ok: false, ip: '', latencyMs: -1 };
+    } finally {
+      proxyAuthMap.delete(part);
+      try { await sess.closeAllConnections(); } catch {}
+    }
+  }
+
   // ===== Proxy Pool IPCs =====
   ipcMain.handle('proxypool:list', () => store.listProxyPools());
   ipcMain.handle('proxypool:save', (_ev, pool) => store.saveProxyPool(pool || {}));
@@ -812,36 +1011,171 @@ app.whenReady().then(async () => {
     const nodes = parseSubscriptionText(rawText || '');
     return { ok: true, count: nodes.length, nodes };
   });
-  ipcMain.handle('proxypool:test-nodes', async (_ev, nodes) => {
-    const list = Array.isArray(nodes) ? nodes : [];
+  ipcMain.handle('proxypool:test-nodes', async (_ev, payload) => {
+    const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.nodes) ? payload.nodes : []);
+    const basePort = Number(payload?.basePort) || 43001;
     const out = [];
-    for (let i = 0; i < list.length; i += 6) {
-      const batch = list.slice(i, i + 6);
-      const res = await Promise.all(batch.map(async (n) => ({
-        id: n.id,
-        latencyMs: await tcpPing(n.server, n.port, 2800),
-      })));
+    for (let i = 0; i < list.length; i += 8) {
+      const batch = list.slice(i, i + 8);
+      const res = await Promise.all(batch.map(async (n, bIdx) => {
+        const idx = typeof n._origIdx === 'number' ? n._origIdx : (i + bIdx);
+        const resolved = n.resolvedProxy || n.directProxy || `http://127.0.0.1:${basePort + idx}`;
+        const localPort = extractLocalLoopbackPort(resolved);
+        if (localPort > 0) {
+          const localPing = await tcpPing('127.0.0.1', localPort, 700);
+          if (localPing < 0) return { id: n.id, latencyMs: -1, localListening: false };
+        }
+        const remoteMs = n.server && n.port ? await tcpPing(n.server, n.port, 2600) : 1;
+        return { id: n.id, latencyMs: remoteMs, localListening: true };
+      }));
       out.push(...res);
     }
     return { ok: true, results: out };
   });
-  ipcMain.handle('proxypool:assign-accounts', async (_ev, { poolId, accountIds, mode = 'random', alignTz = true, allowedNodeIds = null, stickyRegion = true }) => {
+
+  ipcMain.handle('proxypool:probe-exit-ips', async (_ev, { poolId } = {}) => {
     const pool = store.listProxyPools().find((p) => p.id === poolId);
     if (!pool) return { ok: false, error: '代理池不存在' };
-    const basePort = Number(pool.basePort) || 43001;
-    const rawAll = [
-      ...(pool.manualNodes || []).filter((n) => n.enabled !== false),
-      ...(pool.subNodes || []).filter((n) => n.enabled !== false),
-    ].map((n, idx) => ({
-      ...n,
-      resolvedProxy: n.directProxy || `http://127.0.0.1:${basePort + idx}`,
+    const resolvedAll = buildResolvedPoolNodes(pool);
+    const resultsMap = new Map();
+    const aliveNodes = [];
+    await Promise.all(resolvedAll.map(async (n) => {
+      if (n.enabled === false) return;
+      const lp = extractLocalLoopbackPort(n.resolvedProxy);
+      if (lp > 0) {
+        const okLocal = await tcpPing('127.0.0.1', lp, 600);
+        if (okLocal < 0) {
+          resultsMap.set(n.id, { exitIp: '', latencyMs: -1, localDead: true });
+          return;
+        }
+      }
+      aliveNodes.push(n);
     }));
-    if (!rawAll.length) return { ok: false, error: '当前代理池没有勾选任何可用节点' };
+
+    for (let i = 0; i < aliveNodes.length; i += 8) {
+      const slice = aliveNodes.slice(i, i + 8);
+      await Promise.all(slice.map(async (n) => {
+        const pr = await probeRawProxyExitIp(n.resolvedProxy, 4200);
+        resultsMap.set(n.id, {
+          exitIp: pr.ok ? pr.ip : '',
+          latencyMs: pr.ok ? pr.latencyMs : -1,
+          localDead: false,
+        });
+      }));
+    }
+
+    const patchNode = (n) => {
+      const r = resultsMap.get(n.id);
+      if (!r) return n;
+      return { ...n, exitIp: r.exitIp || '', latencyMs: r.latencyMs, localDead: Boolean(r.localDead) };
+    };
+    pool.subNodes = (pool.subNodes || []).map(patchNode);
+    pool.manualNodes = (pool.manualNodes || []).map(patchNode);
+    const saved = store.saveProxyPool(pool);
+
+    const uniqueIps = new Set();
+    let reachable = 0;
+    let deadLocal = 0;
+    for (const r of resultsMap.values()) {
+      if (r.localDead) deadLocal++;
+      else if (r.exitIp) { reachable++; uniqueIps.add(r.exitIp); }
+    }
+    return {
+      ok: true,
+      pool: saved,
+      probed: resolvedAll.length,
+      reachable,
+      deadLocal,
+      uniqueIpCount: uniqueIps.size,
+      duplicateMergedCount: Math.max(0, reachable - uniqueIps.size),
+    };
+  });
+
+  ipcMain.handle('proxypool:assign-accounts', async (_ev, {
+    poolId,
+    accountIds,
+    mode = 'random',
+    alignTz = true,
+    allowedNodeIds = null,
+    stickyRegion = false,
+    verifyExitIps = true,
+    maxPerIp = 0,
+  }) => {
+    const pool = store.listProxyPools().find((p) => p.id === poolId);
+    if (!pool) return { ok: false, error: '代理池不存在' };
+
+    // 1) Resolve every node with its true fixed slot index BEFORE filtering enabled/region
+    const allWithPorts = buildResolvedPoolNodes(pool);
+    const rawEnabled = allWithPorts.filter((n) => n.enabled !== false);
+    if (!rawEnabled.length) return { ok: false, error: '当前代理池没有勾选任何可用节点' };
+
     const allowedSet = Array.isArray(allowedNodeIds) && allowedNodeIds.length ? new Set(allowedNodeIds) : null;
-    let usable = allowedSet ? rawAll.filter((n) => allowedSet.has(n.id)) : rawAll;
-    if (!usable.length) return { ok: false, error: '所选地区下没有勾选任何可用节点' };
-    const onlineUsable = usable.filter((n) => n.latencyMs !== -1);
-    const poolForPick = onlineUsable.length ? onlineUsable : usable;
+    const regionFiltered = allowedSet ? rawEnabled.filter((n) => allowedSet.has(n.id)) : rawEnabled;
+    if (!regionFiltered.length) return { ok: false, error: '所选地区/筛选条件下没有勾选任何可用节点' };
+
+    // 2) Filter out dead local loopback ports (e.g. 43052..43072 not listening in Clash)
+    let deadLocalSkipped = 0;
+    const localChecks = await Promise.all(regionFiltered.map(async (n) => {
+      const lp = extractLocalLoopbackPort(n.resolvedProxy);
+      if (lp > 0) {
+        const ms = await tcpPing('127.0.0.1', lp, 550);
+        if (ms < 0) { deadLocalSkipped++; return null; }
+      }
+      return n;
+    }));
+    const locallyAlive = localChecks.filter(Boolean);
+    if (!locallyAlive.length) {
+      return {
+        ok: false,
+        error: `本地代理端口均未监听（已检测 ${regionFiltered.length} 个端口，如 :${pool.basePort || 43001}），请先开启 Clash/Mihomo 多端口代理或检查起始端口`,
+      };
+    }
+
+    const onlineUsable = locallyAlive.filter((n) => n.latencyMs !== -1);
+    const candidates = onlineUsable.length ? onlineUsable : locallyAlive;
+
+    // 3) Build real Exit-IP map so multi-entry airport nodes sharing the same landing IP NEVER double-collide!
+    const knownProxyIp = new Map();
+    for (const a of (store.data.accounts || [])) {
+      if (a.proxy && a.lastIp && /^\d+\.\d+\.\d+\.\d+$|:/.test(String(a.lastIp).trim())) {
+        if (!knownProxyIp.has(a.proxy)) knownProxyIp.set(a.proxy, String(a.lastIp).trim());
+      }
+    }
+
+    if (verifyExitIps) {
+      const missingProbe = candidates.filter((n) => !n.exitIp && !knownProxyIp.has(n.resolvedProxy));
+      if (missingProbe.length > 0) {
+        const probedMap = new Map();
+        for (let i = 0; i < missingProbe.length; i += 10) {
+          const slice = missingProbe.slice(i, i + 10);
+          await Promise.all(slice.map(async (n) => {
+            const pr = await probeRawProxyExitIp(n.resolvedProxy, 3800);
+            if (pr.ok && pr.ip) {
+              n.exitIp = pr.ip;
+              n.latencyMs = pr.latencyMs;
+              probedMap.set(n.id, pr);
+            } else {
+              n.latencyMs = -1;
+              probedMap.set(n.id, { ok: false });
+            }
+          }));
+        }
+        if (probedMap.size > 0) {
+          const applyProbed = (item) => {
+            const p = probedMap.get(item.id);
+            if (!p) return item;
+            return p.ok ? { ...item, exitIp: p.ip, latencyMs: p.latencyMs, localDead: false } : { ...item, latencyMs: -1 };
+          };
+          pool.subNodes = (pool.subNodes || []).map(applyProbed);
+          pool.manualNodes = (pool.manualNodes || []).map(applyProbed);
+          store.saveProxyPool(pool);
+        }
+      }
+    }
+
+    // Re-filter out nodes that just failed exit-IP probe (if healthy ones exist)
+    const verifiedHealthy = candidates.filter((n) => n.latencyMs !== -1);
+    const activeNodes = verifiedHealthy.length ? verifiedHealthy : candidates;
 
     const inferNodeReg = (nodeOrText) => {
       const s = typeof nodeOrText === 'string' ? nodeOrText : `${nodeOrText?.name || ''} ${nodeOrText?.regionTz || ''}`;
@@ -860,51 +1194,146 @@ app.whenReady().then(async () => {
       return '';
     };
 
+    // 4) Group active nodes into unique real Exit-IP buckets (1 bucket = 1 unique real exit IP!)
+    const bucketMap = new Map();
+    for (const n of activeNodes) {
+      const realIp = String(n.exitIp || knownProxyIp.get(n.resolvedProxy) || '').trim();
+      const bucketKey = realIp ? `ip:${realIp}` : `proxy:${n.resolvedProxy}`;
+      if (!bucketMap.has(bucketKey)) {
+        bucketMap.set(bucketKey, {
+          key: bucketKey,
+          exitIp: realIp,
+          nodes: [],
+          regions: new Set(),
+          load: 0,
+          order: bucketMap.size,
+        });
+      }
+      const b = bucketMap.get(bucketKey);
+      b.nodes.push(n);
+      const reg = inferNodeReg(n);
+      if (reg) b.regions.add(reg);
+    }
+    for (const b of bucketMap.values()) {
+      b.nodes.sort((a, c) => ((a.latencyMs > 0 ? a.latencyMs : 9999) - (c.latencyMs > 0 ? c.latencyMs : 9999)));
+    }
+
     const targets = (Array.isArray(accountIds) ? accountIds : []).map((id) => store.getAccount(id)).filter(Boolean);
     if (!targets.length) return { ok: false, error: '请先选择要分配的目标账号' };
-    const shuffled = mode === 'random' ? [...poolForPick].sort(() => Math.random() - 0.5) : [...poolForPick];
+
+    const targetIdSet = new Set(targets.map((a) => a.id));
+    const targetPlats = new Set(targets.map((a) => a.platform));
+    const nonAiSocial = new Set(['tiktok', 'douyin', 'xhs', 'youtube', 'x', 'toutiao', 'bilibili']);
+
+    // Pre-count existing non-target accounts on the same platform(s) so "仅补全未分配" never collides with existing accounts!
+    for (const other of (store.data.accounts || [])) {
+      if (targetIdSet.has(other.id)) continue;
+      if (nonAiSocial.has(String(other.platform || '').toLowerCase())) continue;
+      if (!targetPlats.has(other.platform)) continue;
+      const otherIp = String(other.lastIp || knownProxyIp.get(other.proxy) || '').trim();
+      const bByIp = otherIp ? bucketMap.get(`ip:${otherIp}`) : null;
+      const bByProxy = !bByIp && other.proxy
+        ? Array.from(bucketMap.values()).find((bk) => bk.nodes.some((nd) => nd.resolvedProxy === other.proxy))
+        : null;
+      const hitBucket = bByIp || bByProxy;
+      if (hitBucket) hitBucket.load += 1;
+    }
+
+    // 5) Unbiased Fisher-Yates shuffle + strict Minimum-Load bucket picker
+    const orderedBuckets = mode === 'random'
+      ? fisherYatesShuffle(Array.from(bucketMap.values()))
+      : Array.from(bucketMap.values());
+    orderedBuckets.forEach((b, idx) => { b.randRank = idx; });
+
+    const capLimit = Number(maxPerIp) > 0 ? Number(maxPerIp) : 0;
     const assigned = [];
     let kept = 0;
     let sameRegSwitched = 0;
-    let pickIdx = 0;
 
     for (let i = 0; i < targets.length; i++) {
       const acct = targets[i];
-      let node = null;
+      const globalMinLoad = Math.min(...orderedBuckets.map((b) => b.load));
+      let chosenBucket = null;
+      let chosenNode = null;
+
       if (stickyRegion && acct.proxy) {
-        // 1) Keep original IP if it is still in the active candidate pool and online
-        const existing = poolForPick.find((n) => n.resolvedProxy === acct.proxy && n.latencyMs !== -1);
-        if (existing) {
-          node = existing;
+        // Even in sticky mode, NEVER exceed globalMinLoad + 0 (or capLimit) so collisions cannot pile up!
+        const allowedLoad = capLimit > 0 ? Math.min(globalMinLoad, capLimit - 1) : globalMinLoad;
+        const existingBucket = orderedBuckets.find(
+          (b) => b.load <= allowedLoad && b.nodes.some((n) => n.resolvedProxy === acct.proxy)
+        );
+        if (existingBucket) {
+          chosenBucket = existingBucket;
+          chosenNode = existingBucket.nodes.find((n) => n.resolvedProxy === acct.proxy) || existingBucket.nodes[0];
           kept++;
         } else {
-          // 2) Original IP offline or removed -> prefer another online node in the SAME region (e.g. 香港家宽1 -> 香港家宽2)
-          const oldNode = rawAll.find((n) => n.resolvedProxy === acct.proxy);
-          const prevReg = inferNodeReg(oldNode || acct.proxyNodeName || acct.lastRegion || acct.fingerprint?.timezone || '');
+          const prevReg = inferNodeReg(acct.proxyNodeName || acct.lastRegion || acct.fingerprint?.timezone || '');
           if (prevReg) {
-            const sameRegNodes = shuffled.filter((n) => inferNodeReg(n) === prevReg && n.resolvedProxy !== acct.proxy);
-            if (sameRegNodes.length) {
-              node = sameRegNodes[i % sameRegNodes.length];
+            const regCandidates = orderedBuckets
+              .filter((b) => b.regions.has(prevReg) && b.load <= allowedLoad)
+              .sort((a, c) => (a.load - c.load) || (a.randRank - c.randRank));
+            if (regCandidates.length) {
+              chosenBucket = regCandidates[0];
+              chosenNode = chosenBucket.nodes[0];
               sameRegSwitched++;
             }
           }
         }
       }
-      if (!node) {
-        node = shuffled[pickIdx % shuffled.length];
-        pickIdx++;
+
+      if (!chosenBucket) {
+        // Strict minimum-load selection across all unique real exit IPs (random tie-breaking via Fisher-Yates rank)
+        orderedBuckets.sort((a, c) => (a.load - c.load) || (a.randRank - c.randRank));
+        chosenBucket = orderedBuckets[0];
+        // Always pick the fastest primary port for this unique exit IP so accounts don't scatter across duplicate ports of the same IP
+        chosenNode = chosenBucket.nodes[0];
       }
-      const patch = { proxy: node.resolvedProxy, proxyPoolId: pool.id, proxyNodeName: node.name || '' };
-      const tzKey = pool.defaultTimezone === 'auto' ? node.regionTz : (pool.defaultTimezone || (alignTz ? node.regionTz : ''));
+
+      chosenBucket.load += 1;
+      const realExitIp = chosenBucket.exitIp || chosenNode.exitIp || '';
+      const inferredReg = inferNodeReg(chosenNode);
+      const patch = {
+        proxy: chosenNode.resolvedProxy,
+        proxyPoolId: pool.id,
+        proxyNodeName: chosenNode.name || '',
+        ...(realExitIp ? { lastIp: realExitIp } : (acct.proxy !== chosenNode.resolvedProxy ? { lastIp: '' } : {})),
+        ...(inferredReg ? { lastRegion: inferredReg } : {}),
+        ...(typeof chosenNode.latencyMs === 'number' && chosenNode.latencyMs > 0 ? { lastLatencyMs: chosenNode.latencyMs } : {}),
+      };
+      const tzKey = pool.defaultTimezone === 'auto' ? chosenNode.regionTz : (pool.defaultTimezone || (alignTz ? chosenNode.regionTz : ''));
       if (tzKey && LOCALE_PRESETS[tzKey]) {
         const loc = LOCALE_PRESETS[tzKey];
         patch.fingerprint = { timezone: loc.timezone, tzOffset: loc.tzOffset, languages: loc.languages, acceptLanguage: loc.acceptLanguage };
       }
       const updated = store.updateAccount(acct.id, patch);
-      await applyProxyForAccount(updated, { forceReconnect: acct.proxy !== node.resolvedProxy });
-      assigned.push({ id: acct.id, name: acct.name, nodeName: node.name, proxy: node.resolvedProxy, timezone: tzKey || '' });
+      await applyProxyForAccount(updated, { forceReconnect: acct.proxy !== chosenNode.resolvedProxy });
+      assigned.push({
+        id: acct.id,
+        name: acct.name,
+        nodeName: chosenNode.name,
+        proxy: chosenNode.resolvedProxy,
+        exitIp: realExitIp,
+        timezone: tzKey || '',
+      });
     }
-    return { ok: true, count: assigned.length, kept, sameRegSwitched, assigned };
+
+    const maxLoadPerIp = Math.max(0, ...orderedBuckets.map((b) => b.load));
+    const dupExitMerged = Math.max(0, activeNodes.length - orderedBuckets.length);
+    const overCapCount = capLimit > 0 ? orderedBuckets.filter((b) => b.load > capLimit).length : 0;
+
+    return {
+      ok: true,
+      count: assigned.length,
+      kept,
+      sameRegSwitched,
+      uniqueIpCount: orderedBuckets.length,
+      activePortCount: activeNodes.length,
+      deadLocalSkipped,
+      dupExitMerged,
+      maxLoadPerIp,
+      overCapCount,
+      assigned,
+    };
   });
 
   ipcMain.handle('muse:fetch-quota-direct', async (_ev, accountId) => {
@@ -954,13 +1383,26 @@ app.whenReady().then(async () => {
     }
   });
 
-  ipcMain.handle('muse:noise-send', async (_ev, { accountId, text }) => {
+  ipcMain.handle('muse:noise-send', async (_ev, payload = {}) => {
+    const accountId = payload?.accountId;
+    // 兼容历史调用方：部分面板传 prompt / message 而非 text
+    const text = String(payload?.text ?? payload?.prompt ?? payload?.message ?? '').trim();
     const acct = store.getAccount(accountId);
     if (!acct) return { ok: false, error: '账号不存在' };
+    if (!text) return { ok: false, error: '发送内容为空' };
     try {
       await applyProxyForAccount(acct);
       const sess = session.fromPartition(`persist:${acct.id}`);
       return await sendMusePromptDirect(acct.id, sess, acct.proxy || '', text, emitNoiseLine(acct.id));
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  // 反重力（Antigravity）桥接：群聊「交由 Antigravity」直接与桌面版反重力对话
+  ipcMain.handle('agy:agent-chat', async (_ev, payload = {}) => {
+    try {
+      return await agyAgentChat(payload || {});
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
     }
@@ -1071,6 +1513,20 @@ app.whenReady().then(async () => {
     const next = !win.isAlwaysOnTop();
     win.setAlwaysOnTop(next);
     return { ok: true, pinned: next };
+  });
+
+  ipcMain.handle('window:minimize-self', (ev) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (!win || win.isDestroyed()) return { ok: false };
+    win.minimize();
+    return { ok: true };
+  });
+
+  ipcMain.handle('window:close-self', (ev) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (!win || win.isDestroyed()) return { ok: false };
+    win.close();
+    return { ok: true };
   });
 
   ipcMain.handle('skills:list-local', () => listLocalSkills());

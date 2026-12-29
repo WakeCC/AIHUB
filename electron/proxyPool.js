@@ -99,6 +99,8 @@ function parseClashYamlProxies(text) {
       const auth = cur.username ? `${encodeURIComponent(cur.username)}:${encodeURIComponent(cur.password || '')}@` : '';
       const directProxy = isDirect ? `${proto.toLowerCase()}://${auth}${cur.server}:${cur.port}` : '';
       const name = cur.name || `${cur.server}:${cur.port}`;
+      // 过滤机场塞在 proxies 里的「剩余流量/套餐到期」等提示型伪节点
+      if (/^(剩余流量|距离下次重置|套餐到期|到期时间|过期时间|官网地址|流量重置)/.test(String(name).trim())) { cur = null; return; }
       nodes.push({
         id: `n_${Buffer.from(name + cur.server + cur.port).toString('hex').slice(0, 10)}`,
         protocol: proto,
@@ -181,7 +183,7 @@ function parseSubscriptionText(rawText) {
   return nodes;
 }
 
-function fetchSubscription(url) {
+function fetchSubscriptionText(url, userAgent) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let body = '';
@@ -198,7 +200,8 @@ function fetchSubscription(url) {
     }, 12000);
     try {
       req = electronNet.request({ method: 'GET', url });
-      req.setHeader('User-Agent', 'ClashForWindows/0.20.39');
+      req.setHeader('User-Agent', userAgent);
+      req.setHeader('Accept', '*/*');
       req.on('response', (res) => {
         if (res.statusCode < 200 || res.statusCode >= 400) {
           finish(reject, new Error(`订阅 HTTP 状态码 ${res.statusCode}`));
@@ -206,7 +209,7 @@ function fetchSubscription(url) {
         }
         res.on('data', (c) => { body += c.toString('utf-8'); });
         res.on('error', (e) => finish(reject, e));
-        res.on('end', () => finish(resolve, parseSubscriptionText(body)));
+        res.on('end', () => finish(resolve, body));
       });
       req.on('error', (e) => finish(reject, e));
       req.end();
@@ -214,6 +217,25 @@ function fetchSubscription(url) {
       finish(reject, err);
     }
   });
+}
+
+// 部分机场按 UA 下发不同订阅：旧版 ClashForWindows UA 会被返回空模板（proxies: []），
+// 现代 Clash 内核 / 通用 UA 才有节点。按顺序尝试，首个能解析出节点的即采用。
+const SUB_USER_AGENTS = ['clash-verge/v1.6.6', 'ClashMeta/1.18', 'v2rayN/6.23'];
+
+async function fetchSubscription(url) {
+  let lastErr = null;
+  for (const ua of SUB_USER_AGENTS) {
+    try {
+      const text = await fetchSubscriptionText(url, ua);
+      const nodes = parseSubscriptionText(text);
+      if (nodes.length) return nodes;
+      lastErr = new Error(`订阅返回 0 个节点（UA: ${ua}，可能订阅已失效或该链接不含节点）`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('订阅拉取失败');
 }
 
 function tcpPing(host, port, timeoutMs = 2800) {
