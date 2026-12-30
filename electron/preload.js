@@ -16,7 +16,13 @@ contextBridge.exposeInMainWorld('musehub', {
   deleteProxyPool: (id) => ipcRenderer.invoke('proxypool:delete', id),
   fetchProxySub: (url) => ipcRenderer.invoke('proxypool:fetch-sub', url),
   parseManualProxies: (rawText) => ipcRenderer.invoke('proxypool:parse-manual', rawText),
+  syncClashProxyPool: () => ipcRenderer.invoke('proxypool:sync-clash'),
   testProxyNodes: (payload) => ipcRenderer.invoke('proxypool:test-nodes', payload),
+  onProxyTestProgress: (cb) => {
+    const fn = (_ev, data) => cb && cb(data);
+    ipcRenderer.on('proxypool:test-progress', fn);
+    return () => ipcRenderer.removeListener('proxypool:test-progress', fn);
+  },
   probeProxyPoolExitIps: (poolId) => ipcRenderer.invoke('proxypool:probe-exit-ips', { poolId }),
   assignProxyPoolAccounts: (payload) => ipcRenderer.invoke('proxypool:assign-accounts', payload),
   minimizeCurrentWindow: () => ipcRenderer.invoke('window:minimize-self'),

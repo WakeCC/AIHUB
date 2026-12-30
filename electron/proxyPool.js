@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const net = require('net');
 const { net: electronNet } = require('electron');
 
@@ -22,7 +23,7 @@ function parseProxyUri(line) {
       const json = JSON.parse(Buffer.from(raw.slice(8), 'base64').toString('utf-8'));
       const name = json.ps || `${json.add}:${json.port}`;
       return {
-        id: `n_${Buffer.from(name + json.add + json.port).toString('hex').slice(0, 10)}`,
+        id: `n_${crypto.createHash('sha1').update(`${name}|${json.add}|${json.port}`).digest('hex').slice(0, 12)}`,
         protocol: 'VMESS',
         name,
         server: String(json.add || ''),
@@ -50,7 +51,7 @@ function parseProxyUri(line) {
       const displayName = name || `${proto} ${server}:${port}`;
       const isDirect = /^(HTTP|HTTPS|SOCKS5|SOCKS5H)$/i.test(proto);
       return {
-        id: `n_${Buffer.from(displayName + server + port).toString('hex').slice(0, 10)}`,
+        id: `n_${crypto.createHash('sha1').update(`${displayName}|${server}|${port}`).digest('hex').slice(0, 12)}`,
         protocol: proto === 'SOCKS5H' ? 'SOCKS5' : proto,
         name: displayName,
         server,
@@ -102,11 +103,28 @@ function parseClashYamlProxies(text) {
       // 过滤机场塞在 proxies 里的「剩余流量/套餐到期」等提示型伪节点
       if (/^(剩余流量|距离下次重置|套餐到期|到期时间|过期时间|官网地址|流量重置)/.test(String(name).trim())) { cur = null; return; }
       nodes.push({
-        id: `n_${Buffer.from(name + cur.server + cur.port).toString('hex').slice(0, 10)}`,
+        id: `n_${crypto.createHash('sha1').update(`${name}|${cur.server}|${cur.port}`).digest('hex').slice(0, 12)}`,
         protocol: proto,
         name,
         server: String(cur.server),
         port: Number(cur.port),
+        cipher: cur.cipher ? String(cur.cipher) : '',
+        password: cur.password ? String(cur.password) : '',
+        uuid: cur.uuid ? String(cur.uuid) : '',
+        flow: cur.flow ? String(cur.flow) : '',
+        tls: cur.tls === true || String(cur.tls || '').toLowerCase() === 'true',
+        skipCertVerify: cur['skip-cert-verify'] === true || String(cur['skip-cert-verify'] || '').toLowerCase() === 'true',
+        servername: cur.servername ? String(cur.servername) : (cur.sni ? String(cur.sni) : ''),
+        fingerprint: cur['client-fingerprint'] ? String(cur['client-fingerprint']) : '',
+        publicKey: cur['public-key'] ? String(cur['public-key']) : '',
+        shortId: cur['short-id'] !== undefined && cur['short-id'] !== null ? String(cur['short-id']) : '',
+        network: cur.network ? String(cur.network).toLowerCase() : '',
+        wsPath: cur.wsPath ? String(cur.wsPath) : '',
+        wsHost: cur.wsHost ? String(cur.wsHost) : '',
+        grpcServiceName: cur.grpcServiceName ? String(cur.grpcServiceName) : '',
+        packetEncoding: cur['packet-encoding'] ? String(cur['packet-encoding']) : '',
+        plugin: cur.plugin ? String(cur.plugin) : '',
+        pluginOpts: cur.pluginOpts || null,
         uri: directProxy || `${proto.toLowerCase()}://${cur.server}:${cur.port}#${encodeURIComponent(name)}`,
         directProxy,
         regionTz: inferRegionTz(name),
@@ -122,24 +140,93 @@ function parseClashYamlProxies(text) {
     if (inProxies && /^[a-zA-Z0-9_-]+:\s*/.test(rawLine) && !/^\s/.test(rawLine)) { flush(); inProxies = false; continue; }
     if (!inProxies) continue;
 
-    // Inline JSON-like YAML item: - { name: xxx, type: vless, server: a.com, port: 443 }
+    // Inline JSON-like YAML item: - { name: xxx, type: vless, server: a.com, port: 443, reality-opts: { ... } }
     const inline = rawLine.match(/^\s*-\s*\{(.+)\}\s*$/);
     if (inline) {
       flush();
       const obj = {};
       const body = inline[1];
-      const nameM = body.match(/name:\s*['"]?([^,'"}]+)['"]?/i);
-      const typeM = body.match(/type:\s*['"]?([^,'"}]+)['"]?/i);
-      const srvM = body.match(/server:\s*['"]?([^,'"}]+)['"]?/i);
-      const portM = body.match(/port:\s*(\d+)/i);
-      const userM = body.match(/username:\s*['"]?([^,'"}]+)['"]?/i);
-      const passM = body.match(/password:\s*['"]?([^,'"}]+)['"]?/i);
-      if (nameM) obj.name = nameM[1].trim();
-      if (typeM) obj.type = typeM[1].trim();
-      if (srvM) obj.server = srvM[1].trim();
-      if (portM) obj.port = Number(portM[1]);
-      if (userM) obj.username = userM[1].trim();
-      if (passM) obj.password = passM[1].trim();
+      const pluginOptsM = body.match(/plugin-opts:\s*\{([^}]+)\}/i);
+      const realityOptsM = body.match(/reality-opts:\s*\{([^}]+)\}/i);
+      const wsOptsM = body.match(/ws-opts:\s*\{((?:[^{}]|\{[^}]*\})*)\}/i);
+      const grpcOptsM = body.match(/grpc-opts:\s*\{([^}]+)\}/i);
+      let bodyWithoutOpts = body;
+      if (pluginOptsM) bodyWithoutOpts = bodyWithoutOpts.replace(pluginOptsM[0], '');
+      if (realityOptsM) bodyWithoutOpts = bodyWithoutOpts.replace(realityOptsM[0], '');
+      if (wsOptsM) bodyWithoutOpts = bodyWithoutOpts.replace(wsOptsM[0], '');
+      if (grpcOptsM) bodyWithoutOpts = bodyWithoutOpts.replace(grpcOptsM[0], '');
+
+      const pickVal = (keyRe) => {
+        const m = bodyWithoutOpts.match(new RegExp(`(?:^|[,\\s])${keyRe}:\\s*(?:"([^"]*)"|'([^']*)'|([^,}\\r\\n]+))`, 'i'));
+        if (!m) return '';
+        return String(m[1] ?? m[2] ?? m[3] ?? '').trim();
+      };
+      const nameV = pickVal('name');
+      const typeV = pickVal('type');
+      const srvV = pickVal('server');
+      const portV = pickVal('port');
+      const userV = pickVal('username');
+      const passV = pickVal('password');
+      const cipherV = pickVal('cipher');
+      const uuidV = pickVal('uuid');
+      const flowV = pickVal('flow');
+      const tlsV = pickVal('tls');
+      const sniV = pickVal('servername') || pickVal('sni');
+      const fpV = pickVal('client-fingerprint');
+      const netV = pickVal('network');
+      const skipV = pickVal('skip-cert-verify');
+      const peV = pickVal('packet-encoding');
+      const pluginV = pickVal('plugin');
+
+      if (nameV) obj.name = nameV;
+      if (typeV) obj.type = typeV;
+      if (srvV) obj.server = srvV;
+      if (portV && /^\d+$/.test(portV)) obj.port = Number(portV);
+      if (userV) obj.username = userV;
+      if (passV) obj.password = passV;
+      if (cipherV) obj.cipher = cipherV;
+      if (uuidV) obj.uuid = uuidV;
+      if (flowV) obj.flow = flowV;
+      if (tlsV) obj.tls = tlsV.toLowerCase() === 'true';
+      if (sniV) obj.servername = sniV;
+      if (fpV) obj['client-fingerprint'] = fpV;
+      if (netV) obj.network = netV;
+      if (skipV) obj['skip-cert-verify'] = skipV.toLowerCase() === 'true';
+      if (peV) obj['packet-encoding'] = peV;
+      if (pluginV) obj.plugin = pluginV;
+
+      if (realityOptsM) {
+        const rb = realityOptsM[1];
+        const pkM = rb.match(/public-key:\s*(?:"([^"]*)"|'([^']*)'|([^,}\s]+))/i);
+        const sidM = rb.match(/short-id:\s*(?:"([^"]*)"|'([^']*)'|([^,}\s]+))/i);
+        if (pkM) obj['public-key'] = String(pkM[1] ?? pkM[2] ?? pkM[3] ?? '').trim();
+        if (sidM) obj['short-id'] = String(sidM[1] ?? sidM[2] ?? sidM[3] ?? '').trim();
+      }
+      if (wsOptsM) {
+        const wb = wsOptsM[1];
+        const pathM = wb.match(/path:\s*(?:"([^"]*)"|'([^']*)'|([^,}\s]+))/i);
+        const hostM = wb.match(/host:\s*(?:"([^"]*)"|'([^']*)'|([^,}\s]+))/i);
+        if (pathM) obj.wsPath = String(pathM[1] ?? pathM[2] ?? pathM[3] ?? '').trim();
+        if (hostM) obj.wsHost = String(hostM[1] ?? hostM[2] ?? hostM[3] ?? '').trim();
+      }
+      if (grpcOptsM) {
+        const gb = grpcOptsM[1];
+        const svcM = gb.match(/grpc-service-name:\s*(?:"([^"]*)"|'([^']*)'|([^,}\s]+))/i);
+        if (svcM) obj.grpcServiceName = String(svcM[1] ?? svcM[2] ?? svcM[3] ?? '').trim();
+      }
+      if (pluginOptsM) {
+        const opts = {};
+        const ob = pluginOptsM[1];
+        const hM = ob.match(/host:\s*['"]?([^,'"}]+)['"]?/i);
+        const pM = ob.match(/password:\s*['"]?([^,'"}]+)['"]?/i);
+        const vM = ob.match(/version:\s*(\d+)/i);
+        const mM = ob.match(/mode:\s*['"]?([^,'"}]+)['"]?/i);
+        if (hM) opts.host = hM[1].trim();
+        if (pM) opts.password = pM[1].trim();
+        if (vM) opts.version = Number(vM[1]);
+        if (mM) opts.mode = mM[1].trim();
+        obj.pluginOpts = opts;
+      }
       cur = obj;
       flush();
       continue;
@@ -154,7 +241,12 @@ function parseClashYamlProxies(text) {
     }
     const kv = rawLine.match(/^\s+([a-zA-Z0-9_-]+):\s*(.+)$/);
     if (kv && cur) {
-      cur[kv[1].trim()] = kv[2].trim().replace(/^['"]|['"]$/g, '');
+      const k = kv[1].trim();
+      const v = kv[2].trim().replace(/^['"]|['"]$/g, '');
+      if (k === 'path' && cur.network === 'ws') cur.wsPath = v;
+      else if (k === 'Host' && cur.network === 'ws') cur.wsHost = v;
+      else if (k === 'grpc-service-name') cur.grpcServiceName = v;
+      else cur[k] = v;
     }
   }
   flush();

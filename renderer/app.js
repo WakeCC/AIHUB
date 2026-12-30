@@ -2,6 +2,75 @@ let state = null;
 let selectedPlatform = 'muse';
 let activeAccountId = null;
 
+// Sidebar Batch Select, Status Filter & Group Manager State
+let sideBatchMode = false;
+const sideSelectedIds = new Set();
+let sideStatusFilter = 'all';
+
+function formatCooldownShort(ms) {
+  const totalMin = Math.max(1, Math.ceil(ms / 60000));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h > 0 ? `${h}h${String(m).padStart(2, '0')}m` : `${m}m`;
+}
+
+function matchesAccountStatus(acct, filter) {
+  if (!filter || filter === 'all') return true;
+  if (filter.startsWith('group:')) {
+    return String(acct.group || '').trim() === filter.slice(6);
+  }
+  const snap = liveStatusMap.get(acct.id);
+  if (filter === 'expired') {
+    return snap?.state === 'login' || /失效|重登|未登录/.test(String(snap?.label || '')) || acct.quotaStatus === '需重登';
+  }
+  if (filter === 'online') {
+    return snap?.state === 'ready' || snap?.state === 'busy' || webviews.has(acct.id);
+  }
+  if (filter === 'limited') {
+    return acct.quotaStatus === '额度满' || /0%/.test(String(acct.quotaPct || ''));
+  }
+  if (filter === 'proxy_err') {
+    return (typeof acct.lastLatencyMs === 'number' && acct.lastLatencyMs <= 0) || (acct.proxy && !acct.lastIp && autoProbedIds.has(acct.id));
+  }
+  if (filter === 'ungrouped') {
+    return !String(acct.group || '').trim();
+  }
+  return true;
+}
+
+function getAllAccountGroups() {
+  const map = new Map();
+  for (const a of (state?.accounts || [])) {
+    const g = String(a.group || '').trim();
+    if (!g) continue;
+    map.set(g, (map.get(g) || 0) + 1);
+  }
+  return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'));
+}
+
+function syncSideStatusFilterGroups() {
+  const sel = $('sideStatusFilter');
+  if (!sel) return;
+  const prev = sel.value || sideStatusFilter || 'all';
+  const existingOptgroup = sel.querySelector('optgroup[data-dyn-groups]');
+  if (existingOptgroup) existingOptgroup.remove();
+  const groups = getAllAccountGroups();
+  if (groups.length) {
+    const og = document.createElement('optgroup');
+    og.label = '按分组';
+    og.setAttribute('data-dyn-groups', '1');
+    for (const [g, cnt] of groups) {
+      const opt = document.createElement('option');
+      opt.value = `group:${g}`;
+      opt.textContent = `${g} (${cnt})`;
+      og.appendChild(opt);
+    }
+    sel.appendChild(og);
+  }
+  if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+  else { sel.value = 'all'; sideStatusFilter = 'all'; }
+}
+
 // View mode: 'single' | 'split' | 'hub-cards' | 'hub-wall'
 let viewMode = 'single';
 let splitAccountId = null;
@@ -521,23 +590,33 @@ function renderRail() {
 
 let autoProbedIds = new Set();
 let autoProbeRunning = false;
-let autoQuotaSyncedIds = new Set();
+let autoQuotaRetryAfter = new Map();
 let autoQuotaSyncRunning = false;
 
 async function scheduleAutoSyncMissingMuseQuotas() {
   if (autoQuotaSyncRunning || typeof window.musehub?.fetchMuseQuotaDirect !== 'function') return;
+  const now = Date.now();
   const pending = (state.accounts || []).filter(
-    (a) => a.platform === 'muse' && !a.quotaRemainText && !autoQuotaSyncedIds.has(a.id)
+    (a) => a.platform === 'muse' && !a.quotaRemainText && ((autoQuotaRetryAfter.get(a.id) || 0) <= now)
   );
   if (!pending.length) return;
   autoQuotaSyncRunning = true;
   try {
-    const batchSize = 4;
+    const batchSize = 6;
     for (let i = 0; i < pending.length; i += batchSize) {
       const slice = pending.slice(i, i + batchSize);
-      slice.forEach((a) => autoQuotaSyncedIds.add(a.id));
       const resList = await Promise.allSettled(slice.map((a) => window.musehub.fetchMuseQuotaDirect(a.id)));
-      const anyOk = resList.some((r) => r.status === 'fulfilled' && r.value?.ok);
+      let anyOk = false;
+      resList.forEach((r, idx) => {
+        const id = slice[idx].id;
+        if (r.status === 'fulfilled' && r.value?.ok) {
+          autoQuotaRetryAfter.set(id, Date.now() + 10 * 60 * 1000);
+          anyOk = true;
+        } else {
+          // Failed accounts retry after 45s instead of being locked out forever
+          autoQuotaRetryAfter.set(id, Date.now() + 45 * 1000);
+        }
+      });
       if (anyOk) await refreshState();
     }
   } finally {
@@ -546,9 +625,6 @@ async function scheduleAutoSyncMissingMuseQuotas() {
 }
 
 async function scheduleAutoProbeUntested(platformId) {
-  if (platformId === 'muse') {
-    setTimeout(() => { scheduleAutoSyncMissingMuseQuotas().catch(() => {}); }, 800);
-  }
   if (autoProbeRunning) return;
   const pending = (state.accounts || []).filter(
     (a) => a.platform === platformId && typeof a.lastLatencyMs !== 'number' && !autoProbedIds.has(a.id)
@@ -656,19 +732,30 @@ function renderAccounts() {
     return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', { numeric: true, sensitivity: 'base' });
   };
   const list = rawList
-    .filter((a) => !searchQ || a.name.toLowerCase().includes(searchQ) || (a.lastRegion || '').toLowerCase().includes(searchQ))
+    .filter((a) => {
+      if (searchQ) {
+        const hay = `${a.name || ''} ${a.lastRegion || ''} ${a.group || ''}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return typeof matchesAccountStatus === 'function' ? matchesAccountStatus(a, sideStatusFilter) : true;
+    })
     .sort((a, b) => {
       const ra = rankMap.has(a.id) ? rankMap.get(a.id) : 999999;
       const rb = rankMap.has(b.id) ? rankMap.get(b.id) : 999999;
       if (ra !== rb) return ra - rb;
       return naturalAccountCmp(a, b);
     });
+  if (typeof syncSideStatusFilterGroups === 'function') syncSideStatusFilterGroups();
   const collidingIps = getCollidingIpSet(selectedPlatform);
   $('curPlatformTitle').textContent = plat.name;
   $('curPlatformCount').textContent = `${list.length} 个独立隔离账号`;
   // Automatically probe any untested ("未测") accounts in the background in small batches
   if (list.some((a) => typeof a.lastLatencyMs !== 'number' && !autoProbedIds.has(a.id))) {
     setTimeout(() => scheduleAutoProbeUntested(selectedPlatform), 400);
+  }
+  // Independently auto-sync any Muse accounts whose quota is still "剩余 待查"
+  if (selectedPlatform === 'muse' && list.some((a) => a.platform === 'muse' && !a.quotaRemainText && ((autoQuotaRetryAfter.get(a.id) || 0) <= Date.now()))) {
+    setTimeout(() => { scheduleAutoSyncMissingMuseQuotas().catch(() => {}); }, 500);
   }
 
   for (const acct of list) {
@@ -693,10 +780,18 @@ function renderAccounts() {
     const avatarSrc = acct.avatar || '../assets/jolly/Jolly-主图.jpg';
     const availText = isFull ? '可用 0%' : (acct.quotaPct || '可用 100%');
     const remainText = acct.quotaRemainText || (acct.platform === 'muse' ? '剩余 待查' : (acct.lastIp ? '独立出口' : '待测'));
+    const groupPill = acct.group ? `<span class="acct-group-pill" title="分组：${escapeHtml(acct.group)}">${escapeHtml(acct.group)}</span>` : '';
+    const cdMs = (typeof acct.videoCooldownUntil === 'number' && acct.videoCooldownUntil > Date.now())
+      ? (acct.videoCooldownUntil - Date.now()) : 0;
+    const cdBadge = cdMs > 0
+      ? `<span class="acct-v2-cd-pill" title="视频生成 24h 冷却中">⏳ 冷却 ${formatCooldownShort(cdMs)}</span>`
+      : '';
+    const batchCbHtml = `<input type="checkbox" class="acct-batch-cb" data-act="batch-cb" ${sideSelectedIds.has(acct.id) ? 'checked' : ''} title="勾选此账号" />`;
 
     card.className = `acct-v2 ${isOpen ? 'active' : ''}`;
-    card.draggable = true;
+    card.draggable = !sideBatchMode;
     card.innerHTML = `
+      ${batchCbHtml}
       <div class="acct-v2-left">
         <img class="acct-v2-avatar" decoding="sync" src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(acct.name)}" data-act="avatar" title="点击自定义头像" onerror="this.src='../assets/jolly/Jolly-主图.jpg'" />
         <span class="acct-v2-ms ${msClass}" data-act="probe" title="点击测速与检测地区">${msText}</span>
@@ -704,19 +799,19 @@ function renderAccounts() {
       <div class="acct-v2-right">
         <div class="acct-v2-r1">
           <span class="acct-v2-idx" style="background:${idxColor}">${idxNum}</span>
-          <span class="acct-v2-name">${escapeHtml(acct.name)}${acct.isMaster ? ' ★' : ''}</span>
+          <span class="acct-v2-name">${escapeHtml(acct.name)}${acct.isMaster ? ' ★' : ''}${groupPill}</span>
+          ${cdBadge}
           ${isOpen ? '<span class="acct-v2-open-pill">已打开</span>' : ''}
           <button class="acct-v2-more" data-act="more" title="更多操作（代理 / 独立容器 / 头像 / 删除）">···</button>
         </div>
         <div class="acct-v2-r2">
-          <span class="acct-v2-plat">• ${escapeHtml(plat.name)}</span>
           <span class="acct-v2-region">${escapeHtml(regionCode)}</span>
           <span class="acct-v2-online"><span class="dot ${isLoaded ? (snap ? st.dot : 'dot-ok') : 'dot-sys'}"></span>${isLoaded ? '在线' : '休眠'}</span>
           ${isCollision ? '<span class="ip-warn-tag" title="与同平台其他账号撞IP">⚠撞IP</span>' : ''}
         </div>
         <div class="acct-v2-r3">
           <span class="acct-v2-qpill ${isFull ? '' : 'ok'}" data-act="toggle-quota" title="点击切换额度状态">${escapeHtml(availText)}</span>
-          <span class="acct-v2-qpill" title="点击上方「同步头像」可自动读取 Muse 剩余视频额度">${escapeHtml(remainText)}</span>
+          <span class="acct-v2-qpill" data-act="refresh-quota" style="cursor:pointer;" title="点击立即刷新 Muse 剩余额度">${escapeHtml(remainText)}</span>
           <span class="acct-v2-grip" title="按住卡片上下拖动排序">⋮⋮</span>
         </div>
       </div>
@@ -724,6 +819,7 @@ function renderAccounts() {
         <button data-act="edit">⚙️ 设置 / 代理 / 指纹</button>
         <button data-act="avatar">🖼️ 自定义头像</button>
         <button data-act="probe">🌐 测延迟与地区</button>
+        ${acct.platform === 'muse' ? `<button data-act="toggle-video-cd">${cdMs > 0 ? '✅ 清除视频冷却' : '⏳ 标记 24h 视频冷却'}</button>` : ''}
         <button data-act="container">📦 启动独立容器</button>
         <button data-act="split">◫ 在右屏打开</button>
         <button data-act="clear">🧹 清空缓存</button>
@@ -850,6 +946,37 @@ function renderAccounts() {
           renderTopbar();
           applyStageLayout();
           showToast(`已删除账号 ${acct.name}`);
+        }
+        return;
+      }
+      if (act === 'toggle-video-cd') {
+        ev.stopPropagation();
+        const isCooling = typeof acct.videoCooldownUntil === 'number' && acct.videoCooldownUntil > Date.now();
+        const nextCd = isCooling ? 0 : (Date.now() + 24 * 3600 * 1000);
+        await window.musehub.updateAccount(acct.id, { videoCooldownUntil: nextCd });
+        await refreshState();
+        showToast(isCooling ? `✅ 已清除 ${acct.name} 的视频冷却标记` : `⏳ 已为 ${acct.name} 开启 24h 视频冷却倒计时`);
+        return;
+      }
+      if (act === 'refresh-quota') {
+        ev.stopPropagation();
+        if (acct.platform !== 'muse' || typeof window.musehub?.fetchMuseQuotaDirect !== 'function') return;
+        const pill = target;
+        const oldTxt = pill.textContent;
+        pill.textContent = '查询中...';
+        try {
+          const res = await window.musehub.fetchMuseQuotaDirect(acct.id);
+          if (res?.ok) {
+            autoQuotaRetryAfter.set(acct.id, Date.now() + 10 * 60 * 1000);
+            showToast(`✅ ${acct.name}：${res.quotaPct || ''} ${res.remainText || ''}`);
+            await refreshState();
+          } else {
+            pill.textContent = oldTxt;
+            showToast(`⚠️ ${acct.name} 查询失败：${res?.error || '未登录或代理超时'}`);
+          }
+        } catch (err) {
+          pill.textContent = oldTxt;
+          showToast(`⚠️ ${acct.name} 查询异常：${err?.message || err}`);
         }
         return;
       }
@@ -2001,7 +2128,36 @@ async function inspectAccountStatus(accountId) {
         status: busy ? 'working' : 'idle',
         statusLabel: busy ? '运作中' : '待命',
       };
+      const prevSnap = liveStatusMap.get(accountId);
       liveStatusMap.set(accountId, snap);
+      // Auto-capture real Muse video cooldown & 24h/7d video generation counts
+      if (acct && acct.platform === 'muse') {
+        const now = Date.now();
+        const isVidLimit = /视频额度.*(上限|用完|不足|冷却|限额|恢[复復])|video.*(limit|quota|cooldown)|明天再试/i.test(String(latestTxt || '')) || phaseInfo.phase === 'quota_exhausted';
+        const alreadyCooling = typeof acct.videoCooldownUntil === 'number' && acct.videoCooldownUntil > now;
+        const prevVidCnt = prevSnap ? (prevSnap.detectedVideos?.length || 0) : detectedVideos.length;
+        const newVids = Math.max(0, detectedVideos.length - prevVidCnt);
+        if ((isVidLimit && !alreadyCooling) || newVids > 0) {
+          const patch = {};
+          if (isVidLimit && !alreadyCooling) {
+            patch.videoCooldownUntil = now + 24 * 3600 * 1000;
+            acct.videoCooldownUntil = patch.videoCooldownUntil;
+            showToast(`⏳ 检测到 ${acct.name} 视频额度达上限，已自动开启 24h 冷却倒计时`);
+          }
+          if (newVids > 0) {
+            const hist = Array.isArray(acct.videoHistory) ? acct.videoHistory.filter((t) => now - t <= 7 * 24 * 3600 * 1000) : [];
+            for (let i = 0; i < newVids; i++) hist.push(now);
+            patch.videoHistory = hist;
+            patch.videoCount24h = hist.filter((t) => now - t <= 24 * 3600 * 1000).length;
+            patch.videoCount7d = hist.length;
+            acct.videoHistory = hist;
+            acct.videoCount24h = patch.videoCount24h;
+            acct.videoCount7d = patch.videoCount7d;
+          }
+          window.musehub?.updateAccount?.(acct.id, patch).catch(() => {});
+          renderAccounts();
+        }
+      }
       return snap;
     }
   } catch {}
@@ -3478,6 +3634,14 @@ function openAccountModal(acct = null) {
       usedByMap.get(a.proxy).push(a.name);
     }
     const pools = Array.isArray(state.proxyPools) ? state.proxyPools : [];
+    const seenAddrs = new Set();
+    const isSupportedNode = (name) => {
+      const upper = String(name || '').toUpperCase();
+      if (/越南|🇻🇳|\bVN\b|VIETNAM|印度|孟买|🇮🇳|\bIN\b|INDIA|中国大陆|国内|本地出口|🇨🇳|\bCN\b|俄罗斯|🇷🇺|\bRU\b|马来西亚|🇲🇾|\bMY\b|泰国|🇹🇭|\bTH\b|印尼|印度尼西亚|🇮🇩|\bID\b|土耳其|🇹🇷|\bTR\b|阿联酋|🇦🇪|\bAE\b|伊朗|\bIR\b|朝鲜|\bKP\b/.test(upper)) {
+        return false;
+      }
+      return /日本|东京|大阪|🇯🇵|\bJP\b|JAPAN|韩国|首尔|🇰🇷|\bKR\b|KOREA|台湾|台北|🇹🇼|\bTW\b|TAIWAN|香港|🇭🇰|\bHK\b|HONG\s?KONG|新加坡|狮城|🇸🇬|\bSG\b|SINGAPORE|美国|美西|美东|洛杉矶|硅谷|西雅图|纽约|🇺🇸|\bUS\b|\bUSA\b|英国|伦敦|🇬🇧|\bGB\b|\bUK\b|加拿大|🇨🇦|\bCA\b|澳洲|澳大利亚|🇦🇺|\bAU\b|德国|法兰克福|🇩🇪|\bDE\b|法国|🇫🇷|\bFR\b|荷兰|🇳🇱|\bNL\b|瑞士|🇨🇭|\bCH\b|意大利|🇮🇹|\bIT\b|西班牙|🇪🇸|\bES\b|爱尔兰|🇮🇪|\bIE\b|MUSE-\d+\s*节点/.test(upper);
+    };
     for (const pool of pools) {
       const basePort = Number(pool.basePort) || 43001;
       const subAll = (pool.subNodes || []).map((n, origIdx) => ({
@@ -3493,24 +3657,42 @@ function openAccountModal(acct = null) {
         const addr = n._resolvedAddr;
         const cleanName = String(n.name || '')
           .replace(/\\U([0-9a-fA-F]{8})/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-          .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
-        const msTxt = (typeof n.latencyMs === 'number')
-          ? (n.latencyMs < 0 ? '超时' : `${n.latencyMs}ms`)
-          : '未测';
-        const exitTxt = n.exitIp ? ` · 出口:${n.exitIp}` : '';
+          .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+          .replace(/\s*\(\d{4,5}\)\s*$/, '');
+        if (!isSupportedNode(cleanName)) return;
+        if (seenAddrs.has(addr)) return;
+        seenAddrs.add(addr);
+        const proto = String(n.protocol || 'HTTP').toUpperCase();
         const owners = usedByMap.get(addr) || [];
-        const ownerPrefix = owners.length ? `[已用:${owners.join('/')}] ` : '[空闲] ';
+        const lat = typeof n.latencyMs === 'number' ? n.latencyMs : null;
+        const latSuffix = n.localDead
+          ? ' · 未监听'
+          : (lat === null ? ' · 未测' : (lat > 0 ? ` · ${lat}ms` : ' · 超时'));
+        const ownerPreview = owners.length <= 3 ? owners.join(', ') : `${owners.slice(0, 3).join(', ')} 等`;
+        const boundSuffix = owners.length ? `（绑 ${owners.length}：${ownerPreview}）` : '';
         const opt = document.createElement('option');
         opt.value = addr;
         opt.dataset.tz = n.regionTz || '';
-        opt.textContent = `${ownerPrefix}${cleanName} (${addr}${exitTxt}) · ${msTxt}`;
+        opt.dataset.latRank = String(n.localDead ? 300000 : (lat === null ? 100000 : (lat > 0 ? lat : 200000)));
+        opt.textContent = `${cleanName}${latSuffix}${boundSuffix}`;
         if (selectedProxy && selectedProxy === addr) opt.selected = true;
         poolPick.appendChild(opt);
       });
     }
+    // Sort dropdown options by latency ascending (fastest ms -> untested -> timeout)
+    const opts = Array.from(poolPick.options).slice(1);
+    opts.sort((a, b) => Number(a.dataset.latRank || 100000) - Number(b.dataset.latRank || 100000));
+    opts.forEach((o) => poolPick.appendChild(o));
   };
   if (poolPick) {
     fillPoolPickOptions(acct ? acct.proxy : '');
+    // Always sync latest proxyPools (latencyMs, localDead, exitIp) from main store!
+    window.musehub?.getState?.().then((fresh) => {
+      if (fresh && Array.isArray(fresh.proxyPools)) {
+        state.proxyPools = fresh.proxyPools;
+        fillPoolPickOptions($('acctProxy')?.value || (acct ? acct.proxy : ''));
+      }
+    }).catch(() => {});
     poolPick.onchange = () => {
       const selOpt = poolPick.options[poolPick.selectedIndex];
       if (poolPick.value && $('acctProxy')) {
@@ -3523,17 +3705,28 @@ function openAccountModal(acct = null) {
   }
   if ($('btnModalTestPool')) {
     $('btnModalTestPool').onclick = async () => {
+      const fresh = await window.musehub?.getState?.().catch(() => null);
+      if (fresh && Array.isArray(fresh.proxyPools)) state.proxyPools = fresh.proxyPools;
       const pools = Array.isArray(state.proxyPools) ? state.proxyPools : [];
       if (!pools.length) return showToast('暂无代理池');
       if (probeResEl) probeResEl.textContent = '⚡ 正在刷新代理池节点延迟...';
       for (const pool of pools) {
-        const all = [...(pool.manualNodes || []), ...(pool.subNodes || [])];
+        const baseP = Number(pool.basePort) || 43001;
+        const subList = (pool.subNodes || []).map((n, idx) => ({ ...n, _origIdx: idx }));
+        const manList = (pool.manualNodes || []).map((n, idx) => ({ ...n, _origIdx: subList.length + idx }));
+        const all = [...subList, ...manList];
         if (!all.length) continue;
-        const res = await window.musehub?.testProxyNodes?.(all);
+        const res = await window.musehub?.testProxyNodes?.({ nodes: all, basePort: baseP });
         if (res?.ok && Array.isArray(res.results)) {
-          const map = new Map(res.results.map((r) => [r.id, r.latencyMs]));
-          (pool.manualNodes || []).forEach((n) => { if (map.has(n.id)) n.latencyMs = map.get(n.id); });
-          (pool.subNodes || []).forEach((n) => { if (map.has(n.id)) n.latencyMs = map.get(n.id); });
+          const map = new Map(res.results.map((r) => [r.id, r]));
+          (pool.subNodes || []).forEach((n) => {
+            const hit = map.get(n.id);
+            if (hit) { n.latencyMs = hit.latencyMs; n.localDead = hit.localListening === false; }
+          });
+          (pool.manualNodes || []).forEach((n) => {
+            const hit = map.get(n.id);
+            if (hit) { n.latencyMs = hit.latencyMs; n.localDead = hit.localListening === false; }
+          });
           await window.musehub?.saveProxyPool?.(pool);
         }
       }
@@ -3879,6 +4072,332 @@ function bindEvents() {
     Object.defineProperty(window, 'activeAccountId', { get: () => activeAccountId, configurable: true });
     Object.defineProperty(window, 'state', { get: () => state, configurable: true });
   }
+  function ensureQuotaPopover() {
+    let pop = document.getElementById('acctQuotaPopover');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'acctQuotaPopover';
+      pop.className = 'hidden';
+      document.body.appendChild(pop);
+    }
+    return pop;
+  }
+
+  let _aqpHideTimer = null;
+  $('accountList')?.addEventListener('mouseover', (ev) => {
+    const card = ev.target.closest('.acct-v2[data-id]');
+    if (!card) return;
+    const acct = (state?.accounts || []).find((a) => a.id === card.dataset.id);
+    if (!acct || acct.platform !== 'muse') return;
+    if (_aqpHideTimer) { clearTimeout(_aqpHideTimer); _aqpHideTimer = null; }
+    const pop = ensureQuotaPopover();
+    const snap = liveStatusMap.get(acct.id);
+    const isOnline = snap?.state === 'ready' || snap?.state === 'busy' || webviews.has(acct.id);
+    const isExpired = snap?.state === 'login' || acct.quotaStatus === '需重登';
+    const statusCls = isExpired ? 'is-err' : (isOnline ? '' : 'is-idle');
+    const statusTxt = isExpired ? '● 需重登' : (isOnline ? '● 在线可用' : '● 休眠待机');
+    const usedPct = typeof acct.quotaUsedPct === 'number'
+      ? Math.max(0, Math.min(100, acct.quotaUsedPct))
+      : (() => { const m = String(acct.quotaPct || '').match(/(\d+)%/); return m ? Math.max(0, 100 - Number(m[1])) : 0; })();
+    const planLabel = acct.quotaPlanLabel || '免费版';
+    const resetTxt = acct.quotaResetText || '待同步重置日';
+    const remainTxt = acct.quotaRemainText || '剩余 待查';
+    const cdMs = (typeof acct.videoCooldownUntil === 'number' && acct.videoCooldownUntil > Date.now())
+      ? (acct.videoCooldownUntil - Date.now()) : 0;
+    const hasVideoStats = typeof acct.videoCount24h === 'number' || typeof acct.videoCount7d === 'number' || cdMs > 0;
+    const cdPct = cdMs > 0 ? Math.max(5, Math.min(100, Math.round((cdMs / (24 * 3600 * 1000)) * 100))) : 0;
+    const cdUntilTxt = cdMs > 0 ? (() => {
+      const d = new Date(acct.videoCooldownUntil);
+      return `至 ${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    })() : (hasVideoStats ? '无冷却记录' : '尚未触发记录');
+    const c24 = typeof acct.videoCount24h === 'number' ? acct.videoCount24h : 0;
+    const c7d = typeof acct.videoCount7d === 'number' ? acct.videoCount7d : 0;
+    const vBoxCls = cdMs > 0 ? '' : 'is-ready';
+    const vBadgeTxt = cdMs > 0 ? '24h 冷却中' : (hasVideoStats ? '有记录' : '未检测');
+    const vStatusTxt = cdMs > 0 ? `剩余 ${formatCooldownShort(cdMs)}` : (hasVideoStats ? '正常' : '待触发');
+
+    pop.innerHTML = `
+      <div class="aqp-hdr">
+        <span class="aqp-title">${escapeHtml(acct.name)} <span class="aqp-plat">Muse</span></span>
+        <span class="aqp-online ${statusCls}">${statusTxt}</span>
+      </div>
+      <div class="aqp-row">
+        <span>${escapeHtml(planLabel)}</span>
+        <div class="aqp-bar"><div class="aqp-bar-fill" style="width:${usedPct}%"></div></div>
+        <span class="aqp-pct">${usedPct}%</span>
+      </div>
+      <div class="aqp-row">
+        <span style="color:var(--muted,#64748b);">${escapeHtml(resetTxt)}</span>
+        <span class="aqp-extra-pill">${escapeHtml(remainTxt)}</span>
+      </div>
+      <div class="aqp-video-box ${vBoxCls}">
+        <div class="aqp-v-hdr">
+          <span>🎬 视频生成额度</span>
+          <span class="aqp-v-badge">${vBadgeTxt}</span>
+        </div>
+        <div class="aqp-row" style="margin-bottom:0;">
+          <div class="aqp-v-bar"><div class="aqp-v-bar-fill" style="width:${cdPct}%"></div></div>
+          <span style="font-weight:700;font-size:11px;white-space:nowrap;">${vStatusTxt}</span>
+        </div>
+        <div class="aqp-v-ftr">
+          <span>24h: ${c24} 条 · 7天: ${c7d} 条</span>
+          <span>${cdUntilTxt}</span>
+        </div>
+      </div>
+    `;
+    const r = card.getBoundingClientRect();
+    const top = Math.max(12, Math.min(window.innerHeight - 230, r.top));
+    const left = Math.min(window.innerWidth - 300, r.right + 10);
+    pop.style.top = `${top}px`;
+    pop.style.left = `${left}px`;
+    pop.classList.remove('hidden');
+  });
+
+  $('accountList')?.addEventListener('mouseout', (ev) => {
+    const related = ev.relatedTarget;
+    if (related && related.closest && related.closest('.acct-v2[data-id]')) return;
+    _aqpHideTimer = setTimeout(() => {
+      document.getElementById('acctQuotaPopover')?.classList.add('hidden');
+    }, 120);
+  });
+
+  // ===== Account Status Filter, Batch Select & Group Manager Event Bindings =====
+
+  // Intercept checkbox clicks on account cards (hover-to-check automatically opens batch bar)
+  $('accountList')?.addEventListener('click', (ev) => {
+    const cb = ev.target.closest('.acct-batch-cb');
+    if (!cb) return;
+    ev.stopPropagation();
+    const card = cb.closest('[data-id]');
+    if (!card) return;
+    const id = card.dataset.id;
+    if (cb.checked) {
+      sideSelectedIds.add(id);
+      sideBatchMode = true;
+      document.body.classList.add('has-batch-sel');
+      $('sideBatchBar')?.classList.remove('hidden');
+    } else {
+      sideSelectedIds.delete(id);
+      if (sideSelectedIds.size === 0 && !sideBatchMode) {
+        document.body.classList.remove('has-batch-sel');
+      }
+    }
+  }, true);
+
+  $('btnAcctBatchToggle')?.addEventListener('click', () => {
+    sideBatchMode = !sideBatchMode;
+    document.body.classList.toggle('has-batch-sel', sideBatchMode);
+    $('sideBatchBar')?.classList.toggle('hidden', !sideBatchMode);
+    if (!sideBatchMode) {
+      sideSelectedIds.clear();
+      sideStatusFilter = 'all';
+      if ($('sideStatusFilter')) $('sideStatusFilter').value = 'all';
+    }
+    renderAccounts();
+  });
+
+  $('btnSideBatchClose')?.addEventListener('click', () => {
+    sideBatchMode = false;
+    sideSelectedIds.clear();
+    sideStatusFilter = 'all';
+    document.body.classList.remove('has-batch-sel');
+    if ($('sideStatusFilter')) $('sideStatusFilter').value = 'all';
+    $('sideBatchBar')?.classList.add('hidden');
+    renderAccounts();
+  });
+
+  $('sideStatusFilter')?.addEventListener('change', (ev) => {
+    sideStatusFilter = ev.target.value || 'all';
+    renderAccounts();
+  });
+
+  $('btnSideBatchAll')?.addEventListener('click', () => {
+    const cards = Array.from(document.querySelectorAll('#accountList [data-id]'));
+    const allIds = cards.map((c) => c.dataset.id).filter(Boolean);
+    const allSelected = allIds.length > 0 && allIds.every((id) => sideSelectedIds.has(id));
+    if (allSelected) allIds.forEach((id) => sideSelectedIds.delete(id));
+    else allIds.forEach((id) => sideSelectedIds.add(id));
+    renderAccounts();
+  });
+
+  $('btnSideBatchGroup')?.addEventListener('click', () => {
+    openAcctGroupManager(Array.from(sideSelectedIds));
+  });
+
+  $('btnSideBatchDel')?.addEventListener('click', async () => {
+    const ids = Array.from(sideSelectedIds);
+    if (!ids.length) return showToast('请先勾选要删除的账号');
+    if (!confirm(`确定要批量删除已勾选的 ${ids.length} 个账号吗？此操作不可撤销。`)) return;
+    let ok = 0;
+    for (const id of ids) {
+      try {
+        await window.musehub.deleteAccount(id);
+        sideSelectedIds.delete(id);
+        ok++;
+      } catch {}
+    }
+    await refreshState();
+    showToast(`已批量删除 ${ok} 个账号`);
+  });
+
+  // ===== Account Group & Batch Manager Modal =====
+  const agmSelected = new Set();
+
+  function renderAgmModal() {
+    const groups = getAllAccountGroups();
+    const chipsBox = $('agmGroupChips');
+    if (chipsBox) {
+      if (!groups.length) {
+        chipsBox.innerHTML = '<span class="agm-sec-hint">暂无账号分组，可在下方勾选账号创建分组</span>';
+      } else {
+        chipsBox.innerHTML = groups.map(([g, cnt]) =>
+          `<span class="agm-group-chip">${escapeHtml(g)} (${cnt}) <button type="button" data-dissolve="${escapeHtml(g)}" title="解散分组">解散</button></span>`
+        ).join('');
+        chipsBox.querySelectorAll('[data-dissolve]').forEach((btn) => {
+          btn.onclick = async () => {
+            const gName = btn.getAttribute('data-dissolve');
+            const targets = (state.accounts || []).filter((a) => String(a.group || '').trim() === gName);
+            for (const a of targets) {
+              await window.musehub.updateAccount(a.id, { group: '' });
+            }
+            await refreshState();
+            renderAgmModal();
+            showToast(`已解散分组「${gName}」（${targets.length} 个账号已设为未分组）`);
+          };
+        });
+      }
+    }
+
+    const scopeSel = $('agmScopeFilter');
+    if (scopeSel) {
+      const prevScope = scopeSel.value || 'all';
+      scopeSel.querySelectorAll('option[data-dyn-g]').forEach((o) => o.remove());
+      for (const [g, cnt] of groups) {
+        const opt = document.createElement('option');
+        opt.value = `group:${g}`;
+        opt.textContent = `分组：${g} (${cnt})`;
+        opt.setAttribute('data-dyn-g', '1');
+        scopeSel.appendChild(opt);
+      }
+      if (Array.from(scopeSel.options).some((o) => o.value === prevScope)) scopeSel.value = prevScope;
+      else scopeSel.value = 'all';
+    }
+
+    const platVal = $('agmPlatFilter')?.value || 'all';
+    const scopeVal = $('agmScopeFilter')?.value || 'all';
+    const q = ($('agmSearch')?.value || '').trim().toLowerCase();
+    const filtered = (state.accounts || []).filter((a) => {
+      if (platVal !== 'all' && a.platform !== platVal) return false;
+      if (!matchesAccountStatus(a, scopeVal)) return false;
+      if (q) {
+        const hay = `${a.name || ''} ${a.group || ''} ${getPlatformMeta(a.platform)?.name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if ($('agmSelectedCount')) $('agmSelectedCount').textContent = `已选 ${agmSelected.size} 个账号`;
+    const listEl = $('agmList');
+    if (!listEl) return;
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="agm-row" style="justify-content:center;color:var(--muted);">当前筛选条件下没有账号</div>';
+      return;
+    }
+    listEl.innerHTML = filtered.map((a) => {
+      const pName = getPlatformMeta(a.platform)?.name || a.platform;
+      const gTag = a.group ? `<span class="acct-group-pill">${escapeHtml(a.group)}</span>` : '';
+      return `<label class="agm-row" data-agm-id="${escapeHtml(a.id)}">
+        <input type="checkbox" ${agmSelected.has(a.id) ? 'checked' : ''} />
+        <span class="agm-row-name">${escapeHtml(a.name)}${gTag}</span>
+        <span class="agm-row-plat">${escapeHtml(pName)}</span>
+      </label>`;
+    }).join('');
+
+    listEl.querySelectorAll('.agm-row input[type="checkbox"]').forEach((cb) => {
+      cb.onchange = () => {
+        const id = cb.closest('.agm-row')?.getAttribute('data-agm-id');
+        if (!id) return;
+        if (cb.checked) agmSelected.add(id);
+        else agmSelected.delete(id);
+        if ($('agmSelectedCount')) $('agmSelectedCount').textContent = `已选 ${agmSelected.size} 个账号`;
+      };
+    });
+  }
+
+  function openAcctGroupManager(preselectIds = []) {
+    agmSelected.clear();
+    (preselectIds || []).forEach((id) => agmSelected.add(id));
+    const platSel = $('agmPlatFilter');
+    if (platSel) {
+      const plats = Array.from(new Set((state.accounts || []).map((a) => a.platform)));
+      platSel.innerHTML = '<option value="all">全部平台</option>' + plats.map((pid) => {
+        const p = getPlatformMeta(pid);
+        return `<option value="${escapeHtml(pid)}">${escapeHtml(p?.name || pid)}</option>`;
+      }).join('');
+      platSel.value = 'all';
+    }
+    if ($('agmScopeFilter')) $('agmScopeFilter').value = 'all';
+    if ($('agmSearch')) $('agmSearch').value = '';
+    if ($('agmTargetGroup')) $('agmTargetGroup').value = '';
+    renderAgmModal();
+    $('modalAcctGroupMgr')?.classList.remove('hidden');
+  }
+
+  $('btnAcctGroupManager')?.addEventListener('click', () => openAcctGroupManager(Array.from(sideSelectedIds)));
+  $('agmPlatFilter')?.addEventListener('change', renderAgmModal);
+  $('agmScopeFilter')?.addEventListener('change', renderAgmModal);
+  $('agmSearch')?.addEventListener('input', renderAgmModal);
+  $('agmSelectAll')?.addEventListener('click', () => {
+    document.querySelectorAll('#agmList .agm-row[data-agm-id]').forEach((row) => {
+      const id = row.getAttribute('data-agm-id');
+      if (id) agmSelected.add(id);
+    });
+    renderAgmModal();
+  });
+  $('agmClearSel')?.addEventListener('click', () => {
+    agmSelected.clear();
+    renderAgmModal();
+  });
+  $('agmApplyGroup')?.addEventListener('click', async () => {
+    const gName = ($('agmTargetGroup')?.value || '').trim();
+    if (!gName) return showToast('请输入目标分组名称');
+    const ids = Array.from(agmSelected);
+    if (!ids.length) return showToast('请先勾选要分组的账号');
+    for (const id of ids) {
+      await window.musehub.updateAccount(id, { group: gName });
+    }
+    await refreshState();
+    renderAgmModal();
+    showToast(`已将 ${ids.length} 个账号加入分组「${gName}」`);
+  });
+  $('agmRemoveGroup')?.addEventListener('click', async () => {
+    const ids = Array.from(agmSelected);
+    if (!ids.length) return showToast('请先勾选要移出分组的账号');
+    for (const id of ids) {
+      await window.musehub.updateAccount(id, { group: '' });
+    }
+    await refreshState();
+    renderAgmModal();
+    showToast(`已将 ${ids.length} 个账号移出分组`);
+  });
+  $('agmBatchDelete')?.addEventListener('click', async () => {
+    const ids = Array.from(agmSelected);
+    if (!ids.length) return showToast('请先勾选要删除的账号');
+    if (!confirm(`确定要批量删除已选的 ${ids.length} 个账号吗？此操作不可撤销。`)) return;
+    let ok = 0;
+    for (const id of ids) {
+      try {
+        await window.musehub.deleteAccount(id);
+        agmSelected.delete(id);
+        sideSelectedIds.delete(id);
+        ok++;
+      } catch {}
+    }
+    await refreshState();
+    renderAgmModal();
+    showToast(`已批量删除 ${ok} 个账号`);
+  });
+
   if ($('sideAcctSearch')) {
     $('sideAcctSearch').oninput = () => renderAccounts();
   }

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AIHUB — 多号 AI 隔离与主控协同工作台</title>
   <script>
-    (function(){try{var s=localStorage.getItem('aihub_studio_theme')||'light';if(['dark','light','spatial','warm'].indexOf(s)<0)s='light';document.documentElement.setAttribute('data-apple-skin',s);document.documentElement.setAttribute('data-theme',s==='dark'?'dark':'light');}catch(e){}})();
+    (function(){try{var s=localStorage.getItem('aihub_studio_theme')||'light';if(['dark','light','spatial','warm'].indexOf(s)<0)s='light';document.documentElement.setAttribute('data-apple-skin',s);document.documentElement.setAttribute('data-theme',s==='dark'?'dark':'light');var pop=new URLSearchParams(location.search).get('popout');if(pop){var t={overview:'运行总览',collab:'协作',batches:'批次任务',review:'复盘',approvals:'审批',proxypool:'代理池',notebook:'笔记本',creative:'创作工作台',settings:'设置',contacts:'通讯录群聊'};document.documentElement.classList.add('is-popout-win');document.documentElement.setAttribute('data-popout-view',pop);document.documentElement.setAttribute('data-popout-title','AIHUB · '+(t[pop]||pop));document.title='AIHUB · '+(t[pop]||pop);}}catch(e){}})();
   </script>
   <link rel="stylesheet" href="./styles.css" />
   <link rel="stylesheet" href="./slim-shell.css" />
@@ -44,9 +44,25 @@
         </div>
       </div>
       <div class="side-search-bar">
-        <input id="sideAcctSearch" class="side-search-input" type="text" placeholder="🔍 搜索账号..." />
-        <button id="btnSyncMuseAvatars" class="btn-ghost btn-xs" title="自动同步已上线 Muse 账号的真实头像与剩余额度">🔄 同步</button>
+        <input id="sideAcctSearch" class="side-search-input" type="text" placeholder="🔍 搜索账号/分组..." />
+        <button id="btnAcctGroupManager" class="btn-ghost btn-xs" title="账号分组与批量管理">📁</button>
+        <button id="btnAcctBatchToggle" class="btn-ghost btn-xs" title="按状态筛选与批量多选管理">☰</button>
+        <button id="btnSyncMuseAvatars" class="btn-ghost btn-xs" title="自动同步已上线 Muse 账号的真实头像与剩余额度">🔄</button>
         <button id="btnSortAcctsByNum" class="btn-ghost btn-xs" title="按编号自动排序账号">🔢</button>
+      </div>
+      <div id="sideBatchBar" class="side-batch-bar hidden">
+        <button id="btnSideBatchAll" class="sbb-btn" type="button">全选</button>
+        <select id="sideStatusFilter" class="sbb-select" title="按账号状态或分组筛选">
+          <option value="all">按状态</option>
+          <option value="expired">失效/需重登</option>
+          <option value="online">正常在线</option>
+          <option value="limited">已限额</option>
+          <option value="proxy_err">代理异常</option>
+          <option value="ungrouped">未分组</option>
+        </select>
+        <button id="btnSideBatchGroup" class="sbb-btn" type="button">分组</button>
+        <button id="btnSideBatchDel" class="sbb-btn sbb-danger" type="button">删除</button>
+        <button id="btnSideBatchClose" class="sbb-close" type="button" title="退出批量管理">×</button>
       </div>
       <div id="sideRecentStrip" class="side-recent-strip hidden"></div>
       <div id="accountList" class="account-list"></div>
@@ -1096,6 +1112,54 @@
       </div>
       <div class="modal-ftr">
         <button type="button" class="btn-primary close-modal" data-close="modalProTools">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Account Group & Batch Manager (all platforms) -->
+  <div id="modalAcctGroupMgr" class="modal hidden">
+    <div class="modal-card agm-card">
+      <div class="modal-hdr">
+        <span>账号分组与批量管理</span>
+        <button type="button" class="icon-btn close-modal" data-close="modalAcctGroupMgr">✕</button>
+      </div>
+      <div class="modal-body agm-body">
+        <div class="agm-sec-hdr">
+          <span class="agm-sec-title">已有分组</span>
+          <span class="agm-sec-hint">解散分组仅将账号设为未分组，不会删除账号</span>
+        </div>
+        <div id="agmGroupChips" class="agm-groups-box">
+          <span class="agm-sec-hint">暂无账号分组，可在下方勾选账号创建分组</span>
+        </div>
+
+        <div class="agm-sec-hdr" style="margin-top:4px;">
+          <span class="agm-sec-title">批量分组 / 删除</span>
+          <span id="agmSelectedCount" class="agm-sec-hint">已选 0 个账号</span>
+        </div>
+        <div class="agm-filters">
+          <select id="agmPlatFilter" title="按平台筛选"></select>
+          <select id="agmScopeFilter" title="按状态或分组筛选">
+            <option value="all">全部账号</option>
+            <option value="ungrouped">未分组</option>
+            <option value="expired">失效/需重登</option>
+            <option value="online">正常在线</option>
+            <option value="limited">已限额</option>
+            <option value="proxy_err">代理异常</option>
+          </select>
+          <input id="agmSearch" type="text" placeholder="搜索账号名称或当前分组" />
+          <button type="button" id="agmSelectAll" class="btn-ghost btn-xs">全选</button>
+          <button type="button" id="agmClearSel" class="btn-ghost btn-xs">清空选择</button>
+        </div>
+        <div id="agmList" class="agm-list"></div>
+        <div class="agm-actions">
+          <input id="agmTargetGroup" type="text" placeholder="目标分组名称" />
+          <button type="button" id="agmApplyGroup" class="btn-primary">应用分组</button>
+          <button type="button" id="agmRemoveGroup" class="btn-ghost">移出分组</button>
+          <button type="button" id="agmBatchDelete" class="agm-btn-danger">批量删除</button>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button type="button" class="btn-ghost close-modal" data-close="modalAcctGroupMgr">关闭</button>
       </div>
     </div>
   </div>

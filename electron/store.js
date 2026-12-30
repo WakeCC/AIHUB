@@ -481,7 +481,7 @@ class ConfigStore {
     if (patch.platform !== undefined) {
       acct.platform = this._resolvePlatform(patch.platform, 'custom').id;
     }
-    const allowed = ['name', 'url', 'proxy', 'note', 'quotaStatus', 'isMaster', 'lastIp', 'lastRegion', 'lastLatencyMs', 'avatar', 'quotaPct', 'quotaRemainText', 'quotaResetText', 'proxyPoolId', 'proxyNodeName'];
+    const allowed = ['name', 'url', 'proxy', 'note', 'group', 'quotaStatus', 'isMaster', 'lastIp', 'lastRegion', 'lastLatencyMs', 'avatar', 'quotaPct', 'quotaRemainText', 'quotaResetText', 'quotaUsedPct', 'quotaResetsAt', 'quotaPlanLabel', 'videoCount24h', 'videoCount7d', 'videoCooldownUntil', 'videoHistory', 'proxyPoolId', 'proxyNodeName', 'rememberedProxy', 'rememberedNodeName', 'rememberedExitIp'];
     for (const k of allowed) {
       if (patch[k] !== undefined) {
         acct[k] = typeof patch[k] === 'string' ? patch[k].trim() : patch[k];

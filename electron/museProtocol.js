@@ -31,8 +31,20 @@ async function sessionRequest(accountSession, { method = 'GET', url, headers = {
   }
   let cookieHeader = '';
   try {
-    const cookies = await accountSession.cookies.get({ url });
-    cookieHeader = (cookies || []).map((c) => `${c.name}=${c.value}`).join('; ');
+    const cookieMap = new Map();
+    const urlCookies = await accountSession.cookies.get({ url });
+    for (const c of (urlCookies || [])) cookieMap.set(c.name, c.value);
+    if (/muse\.ai/i.test(url)) {
+      for (const dom of ['muse.ai', 'hatch.ai', 'metaaivm.com']) {
+        try {
+          const dc = await accountSession.cookies.get({ domain: dom });
+          for (const c of (dc || [])) {
+            if (!cookieMap.has(c.name)) cookieMap.set(c.name, c.value);
+          }
+        } catch {}
+      }
+    }
+    cookieHeader = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
   } catch {}
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -143,6 +155,12 @@ function parseMuseSubscriptionRsc(text) {
     const rawReset = usage.resetsAt ?? usage.resets_at ?? 0;
     const resetText = formatMuseResetEpoch(rawReset) || String(sub.statusSubtitle ?? sub.status_subtitle ?? sub.usageRowFooter ?? sub.usage_row_footer ?? '').trim();
     const resetsAt = Number(rawReset || 0) || 0;
+    const planLabel = String(sub.planName ?? sub.plan_name ?? sub.tierName ?? sub.tier_name ?? '免费版').trim() || '免费版';
+    const vq = sub.videoQuota || sub.video_quota || sub.videoUsage || sub.video_usage || usage.video || null;
+    const videoCount24h = vq ? Number(vq.count24h ?? vq.used24h ?? vq.dailyUsed ?? vq.daily_used ?? 0) : undefined;
+    const videoCount7d = vq ? Number(vq.count7d ?? vq.used7d ?? vq.weeklyUsed ?? vq.weekly_used ?? 0) : undefined;
+    const rawCd = vq ? Number(vq.cooldownUntil ?? vq.cooldown_until ?? vq.resetsAt ?? vq.resets_at ?? 0) : 0;
+    const videoCooldownUntil = rawCd > 0 ? (rawCd < 1e12 ? rawCd * 1000 : rawCd) : undefined;
 
     if (topupTotal > 0 || topupBalance > 0 || topupLabel) {
       let availPct = topupTotal > 0 ? Math.round((topupBalance / topupTotal) * 100) : null;
@@ -158,6 +176,10 @@ function parseMuseSubscriptionRsc(text) {
         resetText,
         resetsAt,
         freeUsed,
+        planLabel,
+        videoCount24h,
+        videoCount7d,
+        videoCooldownUntil,
         topupBalance,
         topupTotal,
       };
@@ -169,6 +191,10 @@ function parseMuseSubscriptionRsc(text) {
         resetText,
         resetsAt,
         freeUsed,
+        planLabel,
+        videoCount24h,
+        videoCount7d,
+        videoCooldownUntil,
       };
     }
   }
@@ -258,6 +284,10 @@ async function postMuseSubAction(accountSession, actionId) {
 
 async function fetchMuseQuotaDirect(accountSession) {
   let parsed = await postMuseSubAction(accountSession, cachedActionId);
+  if (!parsed) {
+    // Retry once immediately in case proxy/TLS handshake cold-started
+    parsed = await postMuseSubAction(accountSession, cachedActionId);
+  }
   if (!parsed) {
     const freshId = await discoverMuseSubActionId(accountSession);
     if (freshId && freshId !== cachedActionId) {

@@ -14,6 +14,7 @@ const { listVisibleWindows, handoffToDesktopWindow, launchOrFocusDesktopApp } = 
 const { WinSlotEmbedder } = require('./winSlotEmbed');
 let slotEmbedder = null;
 const { fetchMuseQuotaDirect, saveMediaToDownloadsAndReveal } = require('./museProtocol');
+const { syncSingboxForPools, stopSingbox, testNodesWithClashApi } = require('./singboxManager');
 const { fetchMuseHistoryDirect, sendMusePromptDirect } = require('./museNoiseClient');
 const { agyAgentChat } = require('./antigravityBridge');
 
@@ -202,6 +203,8 @@ async function probeExitIp(acct) {
   const part = `temp-probe-${acct.id}`;
   const sess = session.fromPartition(part, { cache: false });
   const endpoints = [
+    { url: 'https://1.1.1.1/cdn-cgi/trace', trace: true },
+    { url: 'http://ip-api.com/json?fields=query', ipApi: true },
     { url: 'https://api.ipify.org?format=json', json: true },
     { url: 'https://checkip.amazonaws.com', json: false },
     { url: 'https://icanhazip.com', json: false },
@@ -277,7 +280,15 @@ async function probeExitIp(acct) {
             res.on('error', (err) => finish(reject, err));
             res.on('end', () => {
               try {
-                const value = endpoint.json ? JSON.parse(body).ip : body.trim();
+                let value = '';
+                if (endpoint.trace) {
+                  const m = body.match(/^ip=([^\r\n]+)/m);
+                  value = m ? m[1].trim() : '';
+                } else if (endpoint.ipApi) {
+                  value = String(JSON.parse(body).query || '').trim();
+                } else {
+                  value = endpoint.json ? JSON.parse(body).ip : body.trim();
+                }
                 if (!value || typeof value !== 'string') {
                   throw new Error('响应中未找到有效 IP');
                 }
@@ -585,7 +596,7 @@ function createWindow() {
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
   }
@@ -705,6 +716,125 @@ app.whenReady().then(async () => {
         });
       },
       desktopHandoff: (windowKeyword, text, fromMcp) => handleDesktopHandoff(windowKeyword, text, fromMcp),
+      museGenerateAndReturn: async ({ accountId = '', prompt = '', kind = 'image', timeoutSec = 75 } = {}) => {
+        const cleanPrompt = String(prompt || '').trim();
+        if (!cleanPrompt) throw new Error('prompt 不能为空');
+        const muses = (store.data.accounts || []).filter((a) => a.platform === 'muse');
+        const acct = (accountId ? store.getAccount(accountId) : null)
+          || muses.find((a) => a.isMaster)
+          || muses[0];
+        if (!acct) throw new Error('AIHUB 中未找到可用的 Muse 账号');
+
+        await applyProxyForAccount(acct);
+        const sess = session.fromPartition(`persist:${acct.id}`);
+
+        // 1) Record baseline latest bot message
+        let baseBotText = '';
+        let baseImgSet = new Set();
+        let baseVidSet = new Set();
+        try {
+          const h0 = await fetchMuseHistoryDirect(acct.id, sess, acct.proxy || '', 6);
+          const bots0 = (h0?.messages || []).filter((m) => m.role === 'bot');
+          const last0 = bots0[bots0.length - 1];
+          if (last0) {
+            baseBotText = String(last0.text || '').trim();
+            (last0.imgs || last0.images || []).forEach((u) => baseImgSet.add(typeof u === 'string' ? u : (u.rawUrl || u.url || u.preview || '')));
+            (last0.vids || last0.videos || []).forEach((u) => baseVidSet.add(typeof u === 'string' ? u : (u.rawUrl || u.url || '')));
+          }
+        } catch {}
+
+        // 2) Send prompt directly over Muse native encrypted Noise protocol
+        const finalPrompt = kind === 'video'
+          ? `请直接根据以下提示词生成一段高质量视频：\n${cleanPrompt}`
+          : `请直接根据以下提示词生成一张高清图片：\n${cleanPrompt}`;
+        const sendRes = await sendMusePromptDirect(acct.id, sess, acct.proxy || '', finalPrompt, emitNoiseLine(acct.id));
+        if (!sendRes?.ok) {
+          return { ok: false, accountId: acct.id, accountName: acct.name, error: sendRes?.error || 'Muse 协议发送失败（请确认该 Muse 号已登录）' };
+        }
+
+        // 3) Poll Muse history until new generated image/video arrives
+        const maxMs = Math.max(15, Math.min(180, Number(timeoutSec) || 75)) * 1000;
+        const deadline = Date.now() + maxMs;
+        let replyText = '';
+        let foundImgs = [];
+        let foundVids = [];
+        let textOnlyRounds = 0;
+
+        const extractUrls = (msg) => {
+          const imgs = new Set();
+          const vids = new Set();
+          for (const it of (msg?.imgs || msg?.images || [])) {
+            const u = typeof it === 'string' ? it : (it?.rawUrl || it?.url || it?.preview || '');
+            if (u && !baseImgSet.has(u)) imgs.add(u);
+          }
+          for (const it of (msg?.vids || msg?.videos || [])) {
+            const u = typeof it === 'string' ? it : (it?.rawUrl || it?.url || '');
+            if (u && !baseVidSet.has(u)) vids.add(u);
+          }
+          const urlRe = /https?:\/\/[^\s"'<>)\]]+/gi;
+          let m;
+          while ((m = urlRe.exec(String(msg?.text || ''))) !== null) {
+            const u = m[0];
+            if (/\.(mp4|webm|mov)(\?|$)/i.test(u) && !baseVidSet.has(u)) vids.add(u);
+            else if (/\.(png|jpe?g|webp|gif)(\?|$)/i.test(u) && !baseImgSet.has(u)) imgs.add(u);
+          }
+          return { imgs: [...imgs], vids: [...vids] };
+        };
+
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 3000));
+          try {
+            const h = await fetchMuseHistoryDirect(acct.id, sess, acct.proxy || '', 6);
+            const bots = (h?.messages || []).filter((m) => m.role === 'bot');
+            const last = bots[bots.length - 1];
+            if (!last) continue;
+            const curText = String(last.text || '').trim();
+            const media = extractUrls(last);
+            if (media.imgs.length || media.vids.length) {
+              replyText = curText;
+              foundImgs = media.imgs;
+              foundVids = media.vids;
+              break;
+            }
+            if (curText && curText !== baseBotText) {
+              replyText = curText;
+              textOnlyRounds++;
+              // Give Muse up to ~15s after initial text to attach rendered media
+              if (textOnlyRounds >= 5) break;
+            }
+          } catch {}
+        }
+
+        // 4) Fetch generated images inside the authenticated Muse session -> base64 dataUrl so Chrome plugin displays directly!
+        const imageDataUrls = [];
+        for (const imgUrl of foundImgs.slice(0, 3)) {
+          try {
+            if (imgUrl.startsWith('data:')) { imageDataUrls.push(imgUrl); continue; }
+            if (typeof sess.fetch === 'function') {
+              const r = await sess.fetch(imgUrl, { credentials: 'include' });
+              if (r.ok) {
+                const ct = r.headers.get('content-type') || 'image/png';
+                const ab = await r.arrayBuffer();
+                imageDataUrls.push(`data:${ct};base64,${Buffer.from(ab).toString('base64')}`);
+                continue;
+              }
+            }
+            imageDataUrls.push(imgUrl);
+          } catch {
+            imageDataUrls.push(imgUrl);
+          }
+        }
+
+        return {
+          ok: true,
+          accountId: acct.id,
+          accountName: acct.name,
+          text: replyText,
+          imageDataUrls,
+          imageUrls: foundImgs,
+          videoUrls: foundVids,
+        };
+      },
     },
   });
 
@@ -951,6 +1081,8 @@ app.whenReady().then(async () => {
       else await sess.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: '<local>' });
 
       const endpoints = [
+        { url: 'https://1.1.1.1/cdn-cgi/trace', trace: true },
+        { url: 'http://ip-api.com/json?fields=query', ipApi: true },
         { url: 'https://api.ipify.org?format=json', json: true },
         { url: 'https://checkip.amazonaws.com', json: false },
       ];
@@ -975,7 +1107,15 @@ app.whenReady().then(async () => {
                 res.on('error', (e) => finish(reject, e));
                 res.on('end', () => {
                   try {
-                    const val = ep.json ? JSON.parse(body).ip : body.trim();
+                    let val = '';
+                    if (ep.trace) {
+                      const m = body.match(/^ip=([^\r\n]+)/m);
+                      val = m ? m[1].trim() : '';
+                    } else if (ep.ipApi) {
+                      val = String(JSON.parse(body).query || '').trim();
+                    } else {
+                      val = ep.json ? JSON.parse(body).ip : body.trim();
+                    }
                     if (!val || typeof val !== 'string') throw new Error('empty ip');
                     finish(resolve, val.trim());
                   } catch (e) { finish(reject, e); }
@@ -996,40 +1136,188 @@ app.whenReady().then(async () => {
   }
 
   // ===== Proxy Pool IPCs =====
+  const isSupportedMuseRegionNode = (n) => {
+    const raw = `${n?.name || ''} ${n?.region || ''} ${n?.country || ''}`;
+    const upper = raw.toUpperCase();
+    // Explicitly reject unsupported / unwanted regions first (including India)
+    if (/越南|🇻🇳|\bVN\b|VIETNAM|印度|孟买|🇮🇳|\bIN\b|INDIA|中国大陆|国内|本地出口|🇨🇳|\bCN\b|俄罗斯|🇷🇺|\bRU\b|马来西亚|🇲🇾|\bMY\b|泰国|🇹🇭|\bTH\b|印尼|印度尼西亚|🇮🇩|\bID\b|土耳其|🇹🇷|\bTR\b|阿联酋|🇦🇪|\bAE\b|伊朗|\bIR\b|朝鲜|\bKP\b/.test(upper)) {
+      return false;
+    }
+    // Strict whitelist: only explicitly supported Muse regions (excluding India)
+    return /日本|东京|大阪|🇯🇵|\bJP\b|JAPAN|韩国|首尔|🇰🇷|\bKR\b|KOREA|台湾|台北|🇹🇼|\bTW\b|TAIWAN|香港|🇭🇰|\bHK\b|HONG\s?KONG|新加坡|狮城|🇸🇬|\bSG\b|SINGAPORE|美国|美西|美东|洛杉矶|硅谷|西雅图|纽约|🇺🇸|\bUS\b|\bUSA\b|UNITED\s?STATES|英国|伦敦|🇬🇧|\bGB\b|\bUK\b|加拿大|🇨🇦|\bCA\b|澳洲|澳大利亚|🇦🇺|\bAU\b|德国|法兰克福|🇩🇪|\bDE\b|法国|🇫🇷|\bFR\b|荷兰|🇳🇱|\bNL\b|瑞士|🇨🇭|\bCH\b|意大利|🇮🇹|\bIT\b|西班牙|🇪🇸|\bES\b|爱尔兰|🇮🇪|\bIE\b|MUSE-\d+\s*节点/.test(upper);
+  };
+
   ipcMain.handle('proxypool:list', () => store.listProxyPools());
-  ipcMain.handle('proxypool:save', (_ev, pool) => store.saveProxyPool(pool || {}));
+  ipcMain.handle('proxypool:save', async (_ev, pool) => {
+    const saved = store.saveProxyPool(pool || {});
+    try { await syncSingboxForPools(store.listProxyPools(), store.dataDir || app.getPath('userData')); } catch {}
+    return saved;
+  });
   ipcMain.handle('proxypool:delete', (_ev, id) => ({ ok: store.deleteProxyPool(id) }));
   ipcMain.handle('proxypool:fetch-sub', async (_ev, url) => {
     try {
-      const nodes = await fetchSubscription(String(url || '').trim());
-      return { ok: true, count: nodes.length, nodes };
+      const allNodes = await fetchSubscription(String(url || '').trim());
+      const nodes = allNodes.filter((n) => isSupportedMuseRegionNode(n));
+      return { ok: true, count: nodes.length, skippedUnsupported: allNodes.length - nodes.length, nodes };
     } catch (err) {
       return { ok: false, error: err.message, nodes: [] };
     }
   });
   ipcMain.handle('proxypool:parse-manual', (_ev, rawText) => {
-    const nodes = parseSubscriptionText(rawText || '');
-    return { ok: true, count: nodes.length, nodes };
+    const allNodes = parseSubscriptionText(rawText || '');
+    const nodes = allNodes.filter((n) => isSupportedMuseRegionNode(n));
+    return { ok: true, count: nodes.length, skippedUnsupported: allNodes.length - nodes.length, nodes };
   });
-  ipcMain.handle('proxypool:test-nodes', async (_ev, payload) => {
-    const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.nodes) ? payload.nodes : []);
-    const basePort = Number(payload?.basePort) || 43001;
-    const out = [];
-    for (let i = 0; i < list.length; i += 8) {
-      const batch = list.slice(i, i + 8);
-      const res = await Promise.all(batch.map(async (n, bIdx) => {
-        const idx = typeof n._origIdx === 'number' ? n._origIdx : (i + bIdx);
-        const resolved = n.resolvedProxy || n.directProxy || `http://127.0.0.1:${basePort + idx}`;
-        const localPort = extractLocalLoopbackPort(resolved);
-        if (localPort > 0) {
-          const localPing = await tcpPing('127.0.0.1', localPort, 700);
-          if (localPing < 0) return { id: n.id, latencyMs: -1, localListening: false };
+  ipcMain.handle('proxypool:sync-clash', async () => {
+    try {
+      const appData = process.env.APPDATA || '';
+      const candidates = [
+        path.join(appData, 'io.github.clash-verge-rev.clash-verge-rev', 'clash-verge.yaml'),
+        path.join(appData, 'io.github.clash-verge-rev.clash-verge-rev', 'config.yaml'),
+      ];
+      const yamlPath = candidates.find((p) => p && fs.existsSync(p));
+      if (!yamlPath) return { ok: false, error: '未找到本机 Clash Verge 配置文件 (clash-verge.yaml)', nodes: [] };
+      const lines = fs.readFileSync(yamlPath, 'utf-8').split(/\r?\n/);
+      const listeners = [];
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(/^\s*port:\s*(\d{4,5})\s*$/);
+        if (!m) continue;
+        const port = Number(m[1]);
+        if (port < 1024 || port > 65535) continue;
+        let proxy = '';
+        for (let j = i; j < Math.min(i + 6, lines.length); j++) {
+          const pm = lines[j].match(/^\s*proxy:\s*(.+?)\s*$/);
+          if (pm) { proxy = pm[1].replace(/^['"]|['"]$/g, '').trim(); break; }
         }
-        const remoteMs = n.server && n.port ? await tcpPing(n.server, n.port, 2600) : 1;
-        return { id: n.id, latencyMs: remoteMs, localListening: true };
+        if (proxy) listeners.push({ port, proxy });
+      }
+      listeners.sort((a, b) => a.port - b.port);
+      const inferTz = (name) => {
+        const s = String(name || '').toUpperCase();
+        if (/美国|美西|洛杉矶|硅谷|西雅图|US|USA|LAX|SJC|SEA/.test(s)) return 'America/Los_Angeles';
+        if (/纽约|美东|NYC|IAD|JFK/.test(s)) return 'America/New_York';
+        if (/日本|东京|大阪|JP|JPN|NRT|TYO|KIX/.test(s)) return 'Asia/Tokyo';
+        if (/新加坡|狮城|SG|SGP|SIN/.test(s)) return 'Asia/Singapore';
+        if (/英国|伦敦|UK|GB|LON/.test(s)) return 'Europe/London';
+        if (/香港|台湾|台灣|HK|TW|中国|CN/.test(s)) return 'Asia/Shanghai';
+        return '';
+      };
+      const allNodes = listeners.map((l) => ({
+        id: `clash_${l.port}`,
+        protocol: 'HTTP',
+        name: l.proxy,
+        server: '127.0.0.1',
+        port: l.port,
+        directProxy: `http://127.0.0.1:${l.port}`,
+        regionTz: inferTz(l.proxy),
+        enabled: true,
+        latencyMs: null,
       }));
-      out.push(...res);
+      const nodes = allNodes.filter((n) => isSupportedMuseRegionNode(n));
+      return { ok: true, count: nodes.length, skippedUnsupported: allNodes.length - nodes.length, nodes, source: yamlPath };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err), nodes: [] };
     }
+  });
+  async function probeHttp204ViaProxy(proxyUrl, timeoutMs = 3000) {
+    const http = require('http');
+    return new Promise((resolve) => {
+      const start = Date.now();
+      let settled = false;
+      const done = (ms) => { if (!settled) { settled = true; resolve(ms); } };
+      try {
+        const u = new URL(proxyUrl);
+        const req = http.request({
+          host: u.hostname,
+          port: Number(u.port) || 80,
+          method: 'GET',
+          path: 'http://www.gstatic.com/generate_204',
+          headers: { Host: 'www.gstatic.com', 'User-Agent': 'Mozilla/5.0' },
+          timeout: timeoutMs,
+        }, (res) => {
+          res.resume();
+          const elapsed = Date.now() - start;
+          if (res.statusCode >= 200 && res.statusCode < 400) done(Math.max(1, elapsed));
+          else done(-1);
+        });
+        req.on('timeout', () => { try { req.destroy(); } catch {} done(-1); });
+        req.on('error', () => done(-1));
+        req.end();
+      } catch {
+        done(-1);
+      }
+    });
+  }
+
+  ipcMain.handle('proxypool:test-nodes', async (ev, payload) => {
+    const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.nodes) ? payload.nodes : []);
+    const basePort = Number(payload?.basePort) || 45001;
+    const bypassTun = payload?.bypassTun !== false;
+    const enableIpv6 = Boolean(payload?.enableIpv6);
+    const out = [];
+    let doneCount = 0;
+    const emit = (r) => {
+      doneCount++;
+      try {
+        if (ev?.sender && !ev.sender.isDestroyed()) {
+          ev.sender.send('proxypool:test-progress', { done: doneCount, total: list.length, result: r });
+        }
+      } catch {}
+    };
+
+    // Split nodes: encrypted subscription nodes -> Diehao single-port clash_api engine; direct HTTP/Clash -> HTTP 204 probe
+    const singboxNodes = [];
+    const directNodes = [];
+    list.forEach((n, idx) => {
+      const hasDirect = Boolean(n.directProxy || n.resolvedProxy);
+      if (!hasDirect && /^(SS|VLESS|VMESS|TROJAN)$/i.test(String(n.protocol || ''))) {
+        singboxNodes.push(n);
+      } else {
+        directNodes.push({ n, origIdx: typeof n._origIdx === 'number' ? n._origIdx : idx });
+      }
+    });
+
+    const tasks = [];
+    if (singboxNodes.length) {
+      tasks.push((async () => {
+        const res = await testNodesWithClashApi(singboxNodes, {
+          bypassTun,
+          enableIpv6,
+          dataDir: store.dataDir || app.getPath('userData'),
+          onProgress: ({ result }) => emit(result),
+        });
+        if (res?.ok && Array.isArray(res.results)) out.push(...res.results);
+      })());
+    }
+    if (directNodes.length) {
+      tasks.push((async () => {
+        for (let i = 0; i < directNodes.length; i += 8) {
+          const batch = directNodes.slice(i, i + 8);
+          const res = await Promise.all(batch.map(async ({ n, origIdx }) => {
+            const resolved = n.resolvedProxy || n.directProxy || `http://127.0.0.1:${basePort + origIdx}`;
+            const localPort = extractLocalLoopbackPort(resolved);
+            let item;
+            if (localPort > 0) {
+              const localPing = await tcpPing('127.0.0.1', localPort, 600);
+              if (localPing < 0) {
+                item = { id: n.id, latencyMs: -1, localListening: false };
+              } else {
+                const ms = await probeHttp204ViaProxy(resolved, 4500);
+                item = { id: n.id, latencyMs: ms, localListening: true };
+              }
+            } else {
+              const isLoopbackServer = !n.server || /^(127\.0\.0\.1|localhost|::1)$/i.test(String(n.server).trim());
+              const remoteMs = (!isLoopbackServer && n.server && n.port) ? await tcpPing(n.server, n.port, 2600) : -1;
+              item = { id: n.id, latencyMs: remoteMs, localListening: true };
+            }
+            emit(item);
+            return item;
+          }));
+          out.push(...res);
+        }
+      })());
+    }
+    await Promise.all(tasks);
     return { ok: true, results: out };
   });
 
@@ -1067,7 +1355,8 @@ app.whenReady().then(async () => {
     const patchNode = (n) => {
       const r = resultsMap.get(n.id);
       if (!r) return n;
-      return { ...n, exitIp: r.exitIp || '', latencyMs: r.latencyMs, localDead: Boolean(r.localDead) };
+      const dead = Boolean(r.localDead) || (typeof r.latencyMs === 'number' && r.latencyMs < 0);
+      return { ...n, exitIp: r.exitIp || '', latencyMs: r.latencyMs, localDead: Boolean(r.localDead), ...(dead ? { enabled: false } : {}) };
     };
     pool.subNodes = (pool.subNodes || []).map(patchNode);
     pool.manualNodes = (pool.manualNodes || []).map(patchNode);
@@ -1146,10 +1435,10 @@ app.whenReady().then(async () => {
       const missingProbe = candidates.filter((n) => !n.exitIp && !knownProxyIp.has(n.resolvedProxy));
       if (missingProbe.length > 0) {
         const probedMap = new Map();
-        for (let i = 0; i < missingProbe.length; i += 10) {
-          const slice = missingProbe.slice(i, i + 10);
+        for (let i = 0; i < missingProbe.length; i += 20) {
+          const slice = missingProbe.slice(i, i + 20);
           await Promise.all(slice.map(async (n) => {
-            const pr = await probeRawProxyExitIp(n.resolvedProxy, 3800);
+            const pr = await probeRawProxyExitIp(n.resolvedProxy, 2500);
             if (pr.ok && pr.ip) {
               n.exitIp = pr.ip;
               n.latencyMs = pr.latencyMs;
@@ -1245,58 +1534,90 @@ app.whenReady().then(async () => {
       : Array.from(bucketMap.values());
     orderedBuckets.forEach((b, idx) => { b.randRank = idx; });
 
-    const capLimit = Number(maxPerIp) > 0 ? Number(maxPerIp) : 0;
+    const capLimit = Number(maxPerIp) > 0 ? Number(maxPerIp) : 3;
     const assigned = [];
     let kept = 0;
     let sameRegSwitched = 0;
 
-    for (let i = 0; i < targets.length; i++) {
-      const acct = targets[i];
+    // 2-Pass Sticky Memory Assignment:
+    // Pass 1: ALWAYS preserve existing healthy Muse <-> Node/IP bindings (under capLimit) so Muse IPs stay consistent!
+    const preChosen = new Map(); // acct.id -> { bucket, node }
+    const needAssign = [];
+    for (const acct of targets) {
+      const prevProxy = String(acct.proxy || acct.rememberedProxy || '').trim();
+      const prevNodeName = String(acct.proxyNodeName || acct.rememberedNodeName || '').trim();
+      const prevExitIp = String(acct.lastIp || acct.rememberedExitIp || '').trim();
+      const hasPrev = Boolean(prevProxy || prevNodeName || prevExitIp);
+      let hitBucket = null;
+      let hitNode = null;
+      if (hasPrev) {
+        // Priority 1: exact same proxy address (current or remembered before clear)
+        if (prevProxy) {
+          hitBucket = orderedBuckets.find((b) => b.load < capLimit && b.nodes.some((n) => n.resolvedProxy === prevProxy));
+          if (hitBucket) hitNode = hitBucket.nodes.find((n) => n.resolvedProxy === prevProxy);
+        }
+        // Priority 2: exact same node name (survives port shifts or cleared bindings!)
+        if (!hitBucket && prevNodeName) {
+          hitBucket = orderedBuckets.find((b) => b.load < capLimit && b.nodes.some((n) => n.name === prevNodeName));
+          if (hitBucket) hitNode = hitBucket.nodes.find((n) => n.name === prevNodeName);
+        }
+        // Priority 3: exact same verified exit IP (current or remembered before clear)
+        if (!hitBucket && prevExitIp) {
+          hitBucket = orderedBuckets.find((b) => b.load < capLimit && b.exitIp && b.exitIp === prevExitIp);
+          if (hitBucket) hitNode = hitBucket.nodes[0];
+        }
+      }
+      if (hitBucket && hitNode) {
+        hitBucket.load += 1;
+        preChosen.set(acct.id, { bucket: hitBucket, node: hitNode });
+        kept++;
+      } else {
+        needAssign.push(acct);
+      }
+    }
+
+    // Pass 2: Assign only unassigned / dead-node / over-cap accounts to minimum-load unique exit IP buckets
+    for (const acct of needAssign) {
       const globalMinLoad = Math.min(...orderedBuckets.map((b) => b.load));
       let chosenBucket = null;
       let chosenNode = null;
-
-      if (stickyRegion && acct.proxy) {
-        // Even in sticky mode, NEVER exceed globalMinLoad + 0 (or capLimit) so collisions cannot pile up!
-        const allowedLoad = capLimit > 0 ? Math.min(globalMinLoad, capLimit - 1) : globalMinLoad;
-        const existingBucket = orderedBuckets.find(
-          (b) => b.load <= allowedLoad && b.nodes.some((n) => n.resolvedProxy === acct.proxy)
-        );
-        if (existingBucket) {
-          chosenBucket = existingBucket;
-          chosenNode = existingBucket.nodes.find((n) => n.resolvedProxy === acct.proxy) || existingBucket.nodes[0];
-          kept++;
-        } else {
-          const prevReg = inferNodeReg(acct.proxyNodeName || acct.lastRegion || acct.fingerprint?.timezone || '');
-          if (prevReg) {
-            const regCandidates = orderedBuckets
-              .filter((b) => b.regions.has(prevReg) && b.load <= allowedLoad)
-              .sort((a, c) => (a.load - c.load) || (a.randRank - c.randRank));
-            if (regCandidates.length) {
-              chosenBucket = regCandidates[0];
-              chosenNode = chosenBucket.nodes[0];
-              sameRegSwitched++;
-            }
+      if (stickyRegion && (acct.proxyNodeName || acct.lastRegion)) {
+        const prevReg = inferNodeReg(acct.proxyNodeName || acct.lastRegion || acct.fingerprint?.timezone || '');
+        if (prevReg) {
+          const allowedLoad = Math.min(globalMinLoad, capLimit - 1);
+          const regCandidates = orderedBuckets
+            .filter((b) => b.regions.has(prevReg) && b.load <= allowedLoad)
+            .sort((a, c) => (a.load - c.load) || (a.randRank - c.randRank));
+          if (regCandidates.length) {
+            chosenBucket = regCandidates[0];
+            chosenNode = chosenBucket.nodes[0];
+            sameRegSwitched++;
           }
         }
       }
-
       if (!chosenBucket) {
-        // Strict minimum-load selection across all unique real exit IPs (random tie-breaking via Fisher-Yates rank)
         orderedBuckets.sort((a, c) => (a.load - c.load) || (a.randRank - c.randRank));
         chosenBucket = orderedBuckets[0];
-        // Always pick the fastest primary port for this unique exit IP so accounts don't scatter across duplicate ports of the same IP
         chosenNode = chosenBucket.nodes[0];
       }
-
       chosenBucket.load += 1;
+      preChosen.set(acct.id, { bucket: chosenBucket, node: chosenNode });
+    }
+
+    for (let i = 0; i < targets.length; i++) {
+      const acct = targets[i];
+      const pick = preChosen.get(acct.id);
+      const chosenBucket = pick.bucket;
+      const chosenNode = pick.node;
       const realExitIp = chosenBucket.exitIp || chosenNode.exitIp || '';
       const inferredReg = inferNodeReg(chosenNode);
       const patch = {
         proxy: chosenNode.resolvedProxy,
         proxyPoolId: pool.id,
         proxyNodeName: chosenNode.name || '',
-        ...(realExitIp ? { lastIp: realExitIp } : (acct.proxy !== chosenNode.resolvedProxy ? { lastIp: '' } : {})),
+        rememberedProxy: chosenNode.resolvedProxy,
+        rememberedNodeName: chosenNode.name || '',
+        ...(realExitIp ? { lastIp: realExitIp, rememberedExitIp: realExitIp } : (acct.proxy !== chosenNode.resolvedProxy ? { lastIp: '' } : {})),
         ...(inferredReg ? { lastRegion: inferredReg } : {}),
         ...(typeof chosenNode.latencyMs === 'number' && chosenNode.latencyMs > 0 ? { lastLatencyMs: chosenNode.latencyMs } : {}),
       };
@@ -1347,6 +1668,12 @@ app.whenReady().then(async () => {
       if (res.quotaPct) patch.quotaPct = res.quotaPct;
       if (res.remainText) patch.quotaRemainText = res.remainText;
       if (res.resetText) patch.quotaResetText = res.resetText;
+      if (typeof res.freeUsed === 'number') patch.quotaUsedPct = Math.round(res.freeUsed);
+      if (typeof res.resetsAt === 'number' && res.resetsAt > 0) patch.quotaResetsAt = res.resetsAt;
+      if (res.planLabel) patch.quotaPlanLabel = res.planLabel;
+      if (typeof res.videoCount24h === 'number') patch.videoCount24h = res.videoCount24h;
+      if (typeof res.videoCount7d === 'number') patch.videoCount7d = res.videoCount7d;
+      if (typeof res.videoCooldownUntil === 'number') patch.videoCooldownUntil = res.videoCooldownUntil;
       if (Object.keys(patch).length) store.updateAccount(acct.id, patch);
     }
     return res;
@@ -1423,6 +1750,7 @@ app.whenReady().then(async () => {
       height: Math.max(340, Number(height) || 740),
       minWidth: 460,
       minHeight: 340,
+      show: false,
       title,
       backgroundColor: '#f4f6fb',
       icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
@@ -1445,6 +1773,14 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow(winOpts);
     popoutWindows.set(key, win);
     win.on('closed', () => { if (popoutWindows.get(key) === win) popoutWindows.delete(key); });
+    const showPopout = () => {
+      if (win && !win.isDestroyed() && !win.isVisible()) {
+        win.show();
+        win.focus();
+      }
+    };
+    win.once('ready-to-show', showPopout);
+    setTimeout(showPopout, 1500);
     win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
       query: { popout: String(view || 'notebook') },
     });
@@ -1475,6 +1811,7 @@ app.whenReady().then(async () => {
       height: Math.max(360, Number(height) || 720),
       minWidth: 360,
       minHeight: 300,
+      show: false,
       title: winTitle,
       backgroundColor: '#f6f3ec',
       icon: path.join(__dirname, '..', 'assets', 'icon.ico'),
@@ -1497,6 +1834,14 @@ app.whenReady().then(async () => {
     const win = new BrowserWindow(winOpts);
     popoutAccountWindows.set(key, win);
     win.on('closed', () => { if (popoutAccountWindows.get(key) === win) popoutAccountWindows.delete(key); });
+    const showAcctPopout = () => {
+      if (win && !win.isDestroyed() && !win.isVisible()) {
+        win.show();
+        win.focus();
+      }
+    };
+    win.once('ready-to-show', showAcctPopout);
+    setTimeout(showAcctPopout, 1500);
     win.loadFile(path.join(__dirname, '..', 'renderer', 'popout-account.html'), {
       query: {
         accountId: String(accountId || ''),
@@ -1929,7 +2274,8 @@ app.whenReady().then(async () => {
   });
 
   if (!slotEmbedder) slotEmbedder = new WinSlotEmbedder();
-  app.on('before-quit', () => { try { slotEmbedder?.dispose(); } catch {} });
+  try { syncSingboxForPools(store.listProxyPools(), store.dir || app.getPath('userData')); } catch {}
+  app.on('before-quit', () => { try { stopSingbox(); } catch {} try { slotEmbedder?.dispose(); } catch {} });
   ipcMain.handle('slot:dock-window', (_ev, payload = {}) => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
     const cb = mainWindow.getContentBounds();

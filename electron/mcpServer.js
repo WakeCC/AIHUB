@@ -161,6 +161,21 @@ const TOOL_DEFINITIONS = [
       required: ['windowKeyword', 'text'],
     },
   },
+  {
+    name: 'muse_generate_and_return',
+    description:
+      'Send an image or video generation prompt directly to a logged-in local Muse account via native Noise protocol, wait for Muse to finish generating, fetch the generated media inside the isolated session, and return base64 data URLs + media links back to the caller (e.g. Chrome extension).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Muse account ID (defaults to master Muse)' },
+        prompt: { type: 'string', description: 'Prompt for Muse to generate image or video' },
+        kind: { type: 'string', description: 'image or video (default: image)' },
+        timeoutSec: { type: 'number', description: 'Max wait seconds (default: 75)' },
+      },
+      required: ['prompt'],
+    },
+  },
 ];
 
 function safeTokenEqual(a, b) {
@@ -340,6 +355,9 @@ class LocalMcpServer {
     }
     if (name === 'desktop_handoff') {
       return this.handlers.desktopHandoff(args.windowKeyword, args.text, true);
+    }
+    if (name === 'muse_generate_and_return') {
+      return this.handlers.museGenerateAndReturn(args || {});
     }
     throw new Error(`Unknown tool: ${name}`);
   }

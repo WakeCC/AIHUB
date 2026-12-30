@@ -197,26 +197,41 @@
       }
     }
 
-    // Make modal card smoothly draggable by its header
+    // Make modal card smoothly draggable by its header (rAF-throttled + webview pointer-events shield)
     if (modalEl.id !== 'aiAgentClassic') {
       let dx = 0, dy = 0;
       hdr.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.closest('button, input, select, textarea, a')) return;
         ev.preventDefault();
+        try { hdr.setPointerCapture(ev.pointerId); } catch {}
+        document.body.classList.add('is-dragging-ui');
+        card.style.willChange = 'transform';
         const sx = ev.clientX - dx, sy = ev.clientY - dy;
+        let rafId = 0;
         const onMove = (e) => {
           dx = e.clientX - sx;
           dy = e.clientY - sy;
-          card.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+          if (!rafId) {
+            rafId = requestAnimationFrame(() => {
+              rafId = 0;
+              card.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+            });
+          }
         };
         const onUp = () => {
+          if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          document.body.classList.remove('is-dragging-ui');
+          card.style.willChange = '';
+          try { hdr.releasePointerCapture(ev.pointerId); } catch {}
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
           window.removeEventListener('pointercancel', onUp);
+          window.removeEventListener('blur', onUp);
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
         window.addEventListener('pointercancel', onUp);
+        window.addEventListener('blur', onUp);
       });
     }
   }

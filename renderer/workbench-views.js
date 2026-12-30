@@ -2033,6 +2033,7 @@
         refreshData().then(() => window.AIHUBOpenContactsChat?.({ fullscreenPopout: true }));
         return;
       }
+      setActiveView(popView);
       refreshData().then(() => setActiveView(popView));
       return;
     }
