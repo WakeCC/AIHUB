@@ -322,13 +322,34 @@ const { ipcRenderer, webFrame } = require('electron');
       }
     };
 
+    const isAvatarOrDecorativeVideo = (video, parent, rect) => {
+      if (rect.width < 160 || rect.height < 160) return true;
+      try {
+        const minSide = Math.min(rect.width, rect.height);
+        const checkCircular = (el) => {
+          if (!el) return false;
+          const br = String(window.getComputedStyle(el).borderRadius || '').trim();
+          if (br === '50%' || br === '9999px') return true;
+          const px = parseFloat(br);
+          return Number.isFinite(px) && px >= minSide * 0.42;
+        };
+        if (checkCircular(video) || checkCircular(parent) || checkCircular(parent?.parentElement)) {
+          return true;
+        }
+        if (video.loop && video.muted && !video.controls && Math.abs(rect.width - rect.height) < 16 && rect.width < 240) {
+          return true;
+        }
+      } catch {}
+      return false;
+    };
+
     const attachSaveButton = (video) => {
       if (!video || !video.isConnected) return;
       if (video.__aihubSaveBtn && video.__aihubSaveBtn.isConnected) return;
       const parent = video.parentElement;
       if (!parent) return;
       const rect = video.getBoundingClientRect();
-      if (rect.width < 90 || rect.height < 90) return;
+      if (isAvatarOrDecorativeVideo(video, parent, rect)) return;
 
       ensureStyle();
       try {

@@ -509,13 +509,13 @@
     box.innerHTML = `
       <div>
         <div class="sl-group-hdr" data-grp="running"><span>▸ 运行中 (${allRunning.length})</span></div>
-        ${prefs.openGroups.running ? allRunning.map((t) => `
+        ${prefs.openGroups.running ? `<div class="sl-run-list" style="max-height:176px;overflow-y:auto;padding-right:3px;scrollbar-width:thin;">${allRunning.map((t) => `
           <div class="sl-run-row" data-focus-tab="${esc(t.id)}">
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.title)}</span>
             <span class="sl-slot-tag ${t.cls}">${t.slot}</span>
             ${t.id === 'tab_groupchat' ? '' : `<span class="sl-tab-x" data-kill-tab="${esc(t.id)}">✕</span>`}
           </div>
-        `).join('') : ''}
+        `).join('')}</div>` : ''}
       </div>
 
       <div>
@@ -535,7 +535,10 @@
       </div>
 
       <div>
-        <div class="sl-group-hdr" data-grp="muse"><span>🤖 Muse 号池 (${muses.length})</span></div>
+        <div class="sl-group-hdr" data-grp="muse">
+          <span>🤖 Muse 号池 (${muses.length})</span>
+          <span id="slAddMuseInline" style="color:#60a5fa;font-size:12px;" title="添加新账号">＋ 加号</span>
+        </div>
         ${prefs.openGroups.muse ? muses.map((a) => `
           <div class="sl-acct-item ${pane1Tabs.some((t) => t.id === 'acct_' + a.id) ? 'is-open' : ''}" data-open-acct="${esc(a.id)}">
             <img class="sl-av" src="${esc(a.avatar || '../assets/jolly/Jolly-主图.jpg')}" onerror="this.src='../assets/jolly/Jolly-主图.jpg'" />
@@ -549,7 +552,10 @@
 
       ${prefs.sideFilter === 'all' ? `
       <div>
-        <div class="sl-group-hdr" data-grp="other"><span>🌐 其他 AI & 社媒矩阵 (${others.length})</span></div>
+        <div class="sl-group-hdr" data-grp="other">
+          <span>🌐 其他 AI & 社媒矩阵 (${others.length})</span>
+          <span id="slAddOtherInline" style="color:#60a5fa;font-size:12px;" title="添加其他平台账号">＋ 加号</span>
+        </div>
         ${prefs.openGroups.other ? others.map((a) => `
           <div class="sl-acct-item" data-open-acct="${esc(a.id)}">
             <div class="sl-logo" style="background:#334155;width:26px;height:26px;font-size:11px;">${esc((a.platform || 'W').slice(0, 1).toUpperCase())}</div>
@@ -563,6 +569,11 @@
 
     box.querySelectorAll('[data-grp]').forEach((h) => h.addEventListener('click', (e) => {
       if (e.target.id === 'slAddAgentInline') { e.stopPropagation(); openAddAgentModal(); return; }
+      if (e.target.id === 'slAddMuseInline' || e.target.id === 'slAddOtherInline') {
+        e.stopPropagation();
+        document.getElementById('btnAddAccount')?.click();
+        return;
+      }
       const g = h.dataset.grp;
       prefs.openGroups[g] = !prefs.openGroups[g];
       saveLocal(); renderTree();
@@ -615,8 +626,13 @@
     // Classic view entry point back into the slim workspace. Without this, clicking
     // 「经典版」was a one-way trip: it persists prefs.enabled=false and leaves no
     // visible control to return, so the new workspace looked like it had vanished.
-    document.getElementById('btnBackToSlim')?.addEventListener('click', () => {
-      prefs.enabled = true; saveLocal(); renderWorkspace();
+    document.getElementById('btnBackToSlim')?.addEventListener('click', async () => {
+      prefs.enabled = true; saveLocal();
+      try {
+        const st = await window.musehub?.getState?.();
+        if (st && typeof st === 'object') appState = st;
+      } catch {}
+      renderWorkspace();
     });
     renderWorkspace();
   }
@@ -646,7 +662,14 @@
       } catch {}
       renderWorkspace();
     },
-    enterSlim() { prefs.enabled = true; saveLocal(); renderWorkspace(); },
+    async enterSlim() {
+      prefs.enabled = true; saveLocal();
+      try {
+        const st = await window.musehub?.getState?.();
+        if (st && typeof st === 'object') appState = st;
+      } catch {}
+      renderWorkspace();
+    },
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(boot, 120));
